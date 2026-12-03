@@ -12,9 +12,13 @@ import { afterAll, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 
 const CLI = join(import.meta.dir, 'index.ts')
+/** 环境中 PATH 的原有键名。Windows 上变量名不区分大小写，另写一个 `PATH` 会向子进程传入两份。 */
+const PATH_KEY = Object.keys(process.env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
+/** 当前解释器的命令名，经 `startServe` 设置的 PATH 查找。 */
+const BUN = basename(process.execPath).replace(/\.exe$/i, '')
 
 /** 测试结束时仍需清理的进程（已退出的命令有意留下的后代进程）监听的端口。 */
 const leftovers: number[] = []
@@ -77,7 +81,12 @@ async function startServe(home: string, workspace: string) {
       workspace,
     ],
     {
-      env: { ...process.env, QYWORK_HOME: home },
+      // 当前解释器所在目录排在 PATH 最前：`serveWithCommands` 的命令按名称启动它。
+      env: {
+        ...process.env,
+        QYWORK_HOME: home,
+        [PATH_KEY]: `${dirname(process.execPath)}${delimiter}${process.env[PATH_KEY] ?? ''}`,
+      },
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',
@@ -234,12 +243,12 @@ async function serveWithCommands(name: string) {
   const servicePort = join(workspace, 'service.port')
   const holdPort = join(workspace, 'hold.port')
   // 命令行同时适用于 bash 与 PowerShell：正斜杠路径，不含空白时无需引号。
+  // 解释器按名称启动，它的路径可以含空白（Windows 上常安装在 Program Files 中）。
   const slash = (p: string) => p.replaceAll('\\', '/')
-  for (const p of [process.execPath, fixture, dir]) {
+  for (const p of [fixture, dir]) {
     if (/\s/.test(p)) throw new Error(`路径含空白，命令行无法同时适用于两种 shell：${p}`)
   }
-  const command = (mode: string, file: string) =>
-    `${slash(process.execPath)} ${slash(fixture)} ${mode} ${slash(file)}`
+  const command = (mode: string, file: string) => `${BUN} ${slash(fixture)} ${mode} ${slash(file)}`
 
   const provider = Bun.serve({
     port: 0,

@@ -42,6 +42,49 @@ export interface McpTransport {
 
 // ───────────────────────── stdio ─────────────────────────
 
+/** cmd.exe 的元字符。前置 `^` 后按字面处理。 */
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+
+/**
+ * 把一个参数写成 cmd.exe 命令行中的一项：先按 Windows 的参数解析规则加引号（引号之前与末尾的反斜杠加倍），
+ * 再转义 cmd.exe 的元字符。批处理文件以 `%*` 转交参数时，命令行由 cmd.exe 再解析一次，`passes` 取 2。
+ */
+function cmdQuote(arg: string, passes: 1 | 2): string {
+  let out = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`
+  for (let i = 0; i < passes; i++) out = out.replace(CMD_META, '^$1')
+  return out
+}
+
+/**
+ * 启动 server 所用的程序与参数。
+ *
+ * Windows 上先解析出命令对应的文件。可执行文件直接启动，参数由运行时按 Windows 的参数解析规则加引号。
+ * 其余文件只能经 cmd.exe 启动（npx 等命令的入口是批处理文件）：命令行在此处逐项转义，并原样传入。
+ * 不要改为 `shell: true`：它以空格连接命令与各参数且不加引号，路径或参数含空格时 cmd.exe 把它们拆成多项。
+ * 未解析到文件时直接启动原命令，由 spawn 的 error 事件报告。
+ */
+function launchOf(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+): { file: string; args: string[]; verbatim: boolean } {
+  if (process.platform !== 'win32') return { file: command, args, verbatim: false }
+  const path = Object.entries(env).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? ''
+  // 与 cmd.exe 的查找顺序相同：先工作目录，后 PATH。
+  const file = Bun.which(command, { PATH: `${cwd};${path}`, cwd })
+  if (file === null || /\.(exe|com)$/i.test(file)) {
+    return { file: file ?? command, args, verbatim: false }
+  }
+  const passes = /\.(cmd|bat)$/i.test(file) ? 2 : 1
+  const line = [cmdQuote(file, 1), ...args.map((arg) => cmdQuote(arg, passes))].join(' ')
+  return {
+    file: process.env.ComSpec ?? 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    verbatim: true,
+  }
+}
+
 export class StdioTransport implements McpTransport {
   private proc: ChildProcess | null = null
   private stopping: Promise<void> | null = null
@@ -50,12 +93,8 @@ export class StdioTransport implements McpTransport {
   private dead: string | null = null
   private handlers: TransportHandlers | null = null
   /**
-   * 最近几行 stderr。
-   *
-   * Windows 上以 `shell: true` 启动 server（npx / uvx 均为 .cmd），
-   * 因此「命令不存在」不会触发 error 事件：cmd 本身启动成功，向 stderr 输出一行
-   * 「不是内部或外部命令」，以退出码 1 退出。只报告 `code=1` 时错误无法排查，
-   * 实际原因在这一行 stderr 中。
+   * 最近几行 stderr。进程启动后自行退出时（批处理入口调用的程序不存在、server 启动即报错），
+   * 只报告 `code=1` 无法排查，实际原因在这几行 stderr 中。
    */
   private readonly stderrTail: string[] = []
 
@@ -67,25 +106,26 @@ export class StdioTransport implements McpTransport {
 
   async start(handlers: TransportHandlers): Promise<void> {
     this.handlers = handlers
-    const proc = spawn(this.spec.command, this.spec.args ?? [], {
+    // 不透传宿主环境变量，理由与插件进程相同：`process.env` 中有
+    // 用户的 API Key。MCP server 需要自身的凭证时由用户在 mcp.json 中显式配置，
+    // 使该 server 能取得的凭证均列在配置中，可供查看。
+    const env: Record<string, string> = {
+      PATH: currentPath(),
+      ...(process.platform === 'win32'
+        ? {
+            SYSTEMROOT: process.env.SYSTEMROOT ?? '',
+            TEMP: process.env.TEMP ?? '',
+            APPDATA: process.env.APPDATA ?? '',
+          }
+        : { HOME: process.env.HOME ?? '/nonexistent' }),
+      ...(this.spec.env ?? {}),
+    }
+    const launch = launchOf(this.spec.command, this.spec.args ?? [], this.cwd, env)
+    const proc = spawn(launch.file, launch.args, {
       cwd: this.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      // 不透传宿主环境变量，理由与插件进程相同：`process.env` 中有
-      // 用户的 API Key。MCP server 需要自身的凭证时由用户在 mcp.json 中显式配置，
-      // 使该 server 能取得的凭证均列在配置中，可供查看。
-      env: {
-        PATH: currentPath(),
-        ...(process.platform === 'win32'
-          ? {
-              SYSTEMROOT: process.env.SYSTEMROOT ?? '',
-              TEMP: process.env.TEMP ?? '',
-              APPDATA: process.env.APPDATA ?? '',
-            }
-          : { HOME: process.env.HOME ?? '/nonexistent' }),
-        ...(this.spec.env ?? {}),
-      },
-      // Windows 上 npx / uvx 等命令是 .cmd 文件，不经 shell 无法启动。
-      shell: process.platform === 'win32',
+      env,
+      windowsVerbatimArguments: launch.verbatim,
       windowsHide: true,
       detached: process.platform !== 'win32',
     })
@@ -113,8 +153,7 @@ export class StdioTransport implements McpTransport {
       }
     })
     proc.on('error', (err) => {
-      // 命令不存在时 spawn 触发 error 而不是 exit（仅限不经 shell 启动时；Windows 上
-      // 经 shell 启动，需依据 stderr 判断，见 `stderrTail` 的注释）。
+      // 命令不存在时 spawn 触发 error 而不是 exit。
       this.dead = `启动失败：${err.message}`
       handlers.onClose(this.dead)
     })

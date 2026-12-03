@@ -44,10 +44,6 @@ test('MCP 服务在握手阶段不回复时，stop 立即中止握手并终止�
     server,
     'await Bun.write(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1000)\n',
   )
-  // Windows 上 MCP 服务经 shell 启动，参数以空格拼接，路径中不能有空白。
-  for (const p of [process.execPath, server, pidFile]) {
-    if (/\s/.test(p)) throw new Error(`路径含空白：${p}`)
-  }
   await writeFile(
     join(home, 'mcp.json'),
     JSON.stringify({ servers: { hang: { command: process.execPath, args: [server, pidFile] } } }),
@@ -100,9 +96,6 @@ test('运行期间修改 MCP 配置后的刷新在握手阶段时，stop 同样�
     server,
     'await Bun.write(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1000)\n',
   )
-  for (const p of [process.execPath, server, pidFile]) {
-    if (/\s/.test(p)) throw new Error(`路径含空白：${p}`)
-  }
   const previousHome = process.env.QYWORK_HOME
   process.env.QYWORK_HOME = home
   const store = new Store({ path: join(root, 'data.sqlite3') })
@@ -153,9 +146,6 @@ test('其他项目的加载在握手阶段时，stop 同样中止握手并终止
     server,
     'await Bun.write(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1000)\n',
   )
-  for (const p of [process.execPath, server, pidFile]) {
-    if (/\s/.test(p)) throw new Error(`路径含空白：${p}`)
-  }
   const previousHome = process.env.QYWORK_HOME
   process.env.QYWORK_HOME = home
   const store = new Store({ path: join(root, 'data.sqlite3') })

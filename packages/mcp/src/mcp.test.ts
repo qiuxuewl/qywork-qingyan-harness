@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openBatchBudget, type SinkPort, ToolRegistry } from '@qywork/agent'
@@ -81,6 +81,14 @@ process.stdin.on('data', (c) => {
 
     if (m.method === 'tools/call' && m.params?.name === 'no_such_tool') {
       send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: '没有这个工具' } })
+      continue
+    }
+
+    // 返回启动参数，不含解释器与脚本路径。
+    if (m.method === 'tools/call' && m.params?.name === 'argv') {
+      send({ jsonrpc: '2.0', id: m.id, result: {
+        content: [{ type: 'text', text: JSON.stringify(process.argv.slice(2)) }],
+      } })
       continue
     }
 
@@ -168,6 +176,63 @@ describe('握手', () => {
     expect(logs.some((l) => l.includes('starting up'))).toBe(true)
     await c.stop()
   })
+})
+
+/**
+ * 原始失败形状：Windows 上命令与各参数以空格连接后交给 cmd.exe，解释器路径或脚本路径含空格时
+ * 被拆成多项，server 以「不是内部或外部命令」退出，握手与全部请求失败。
+ */
+describe('启动命令', () => {
+  /** 含空格、引号、反斜杠与 cmd.exe 元字符的参数。 */
+  const ARGS = [
+    '两个 词',
+    'a&b',
+    '%PATH%',
+    'q"uote',
+    'a\\\\"b',
+    'tail\\',
+    'x^y',
+    'x!y',
+    '(z)',
+    'a|b',
+    'a<b>c',
+    '',
+  ]
+
+  /** 目录名含空格与括号的 server 脚本。 */
+  async function spacedFixture() {
+    const dir = join(await mkdtemp(join(tmpdir(), 'qywork-mcp-')), 'with space (x86)')
+    await mkdir(dir)
+    const entry = join(dir, 'server.mjs')
+    await writeFile(entry, serverSource(), 'utf8')
+    return { dir, entry }
+  }
+
+  async function argvVia(command: string, args: string[], dir: string): Promise<unknown> {
+    const c = new McpClient({ name: 'fx', spec: { command, args }, cwd: dir })
+    await c.start()
+    try {
+      return JSON.parse((await c.callTool('argv', {})).content[0]?.text ?? 'null')
+    } finally {
+      await c.stop()
+    }
+  }
+
+  test('脚本路径含空格，参数含空格、引号与 cmd.exe 元字符时，server 取得的参数与配置逐项相同', async () => {
+    const { dir, entry } = await spacedFixture()
+    expect(await argvVia(process.execPath, [entry, ...ARGS], dir)).toEqual(ARGS)
+  })
+
+  test.skipIf(process.platform !== 'win32')(
+    '入口是批处理文件且路径含空格时，经 %* 转交的参数与配置逐项相同；按名称在工作目录中查找时结果相同',
+    async () => {
+      const { dir, entry } = await spacedFixture()
+      const shim = join(dir, 'run server.cmd')
+      await writeFile(shim, `@"${process.execPath}" "${entry}" %*\r\n`)
+      expect(await argvVia(shim, ARGS, dir)).toEqual(ARGS)
+      expect(await argvVia('run server', ARGS, dir)).toEqual(ARGS)
+    },
+  )
 })
 
 describe('tools/list 分页', () => {
