@@ -2,7 +2,8 @@
  * 联网搜索的四个来源，每个来源一个处理器，以来源名为键。
  *
  * 云端与 DeepSeek 两个来源的地址固定，不来自模型，因此直接使用 `fetch`，不经 `safeFetch`：
- * 后者拒绝回环地址，本机开发时云端地址是 `http://localhost:<端口>`。DuckDuckGo 沿用 `safeFetch`。
+ * 后者拒绝回环地址，本机开发时云端地址是 `http://localhost:<端口>`。DuckDuckGo 沿用 `safeFetch`；
+ * 本次调用带有「完全访问」的裁决时（来源的 `unrestricted`）只核对协议，与 `web_fetch` 相同。
  */
 
 import { DEEPSEEK_SEARCH_PRICE, httpStatusName, transportFailureKind } from '@qywork/ai'
@@ -20,7 +21,7 @@ import {
 export type SearchSource =
   | { name: 'cloud'; provider: string; origin: string; key: string }
   | { name: 'deepseek'; provider: string; key: string }
-  | { name: 'duckduckgo' }
+  | { name: 'duckduckgo'; unrestricted?: true }
   | { name: 'browser'; page: BrowserSearchPort }
 
 /**
@@ -82,7 +83,7 @@ export const SEARCH_HANDLERS: { [N in SearchSourceName]: Handler<N> } = {
     }
   },
 
-  duckduckgo: async (_source, query, count, signal) => {
+  duckduckgo: async (source, query, count, signal) => {
     const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
     let res: Awaited<ReturnType<typeof safeFetch>>
     try {
@@ -90,6 +91,7 @@ export const SEARCH_HANDLERS: { [N in SearchSourceName]: Handler<N> } = {
         signal,
         maxBytes: 2 * 1024 * 1024,
         timeoutMs: DUCKDUCKGO_TIMEOUT_MS,
+        ...(source.unrestricted ? { unrestricted: true } : {}),
       })
     } catch (err) {
       return transportFailure(err, signal)

@@ -74,6 +74,22 @@ describe('URL 校验', () => {
     expect(v.reason).toBe('cloud_metadata')
   })
 
+  /** 「完全访问」模式下同一地址经 `run_command` 即可访问，此处只核对协议。 */
+  test('完全访问下不按主机、端口与地址裁决，协议仍只允许 http/https', async () => {
+    for (const url of [
+      'http://127.0.0.1:6379/',
+      'http://localhost/',
+      'http://192.168.1.10/',
+      'http://169.254.169.254/latest/meta-data/',
+    ]) {
+      // 对照：默认策略拒绝同一地址。
+      expect((await checkUrl(url)).allowed).toBe(false)
+      expect(await checkUrl(url, { unrestricted: true })).toEqual({ allowed: true })
+    }
+    const file = await checkUrl('file:///etc/passwd', { unrestricted: true })
+    expect(file.reason).toBe('scheme_not_allowed')
+  })
+
   test('metadata.google.internal 同样命中', async () => {
     expect((await checkUrl('http://metadata.google.internal/')).reason).toBe('cloud_metadata')
   })

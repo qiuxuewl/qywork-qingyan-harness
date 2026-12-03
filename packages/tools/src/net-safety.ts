@@ -71,6 +71,13 @@ export interface SafetyOptions {
   allowPrivate?: boolean
   /** 额外放行的主机名（用户显式配置的内网服务）。 */
   allowHosts?: string[]
+  /**
+   * 「完全访问」模式：只核对协议，不按主机、端口与解析出的地址裁决。
+   *
+   * 只由模型工具按本次调用的裁决传入（`ToolContext.unrestrictedPaths`）。该模式下 `run_command` 全部放行，
+   * 同一地址经 shell 即可访问；只在此处拒绝不构成边界，结果是 `web_fetch` 被拒、`run_command` 取得同一响应。
+   */
+  unrestricted?: boolean
   /** DNS 解析超时。默认 3 秒。 */
   dnsTimeoutMs?: number
 }
@@ -112,6 +119,9 @@ export async function checkUrl(raw: string, opts: SafetyOptions = {}): Promise<S
       message: `只允许 http/https，收到 ${url.protocol}`,
     }
   }
+
+  // 不返回 `resolved`：不按地址裁决时没有需要固定的解析结果，连接按主机名建立。
+  if (opts.unrestricted) return { allowed: true }
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
 

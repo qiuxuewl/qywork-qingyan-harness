@@ -19,10 +19,14 @@ import {
 
 /** 非空时替换 DuckDuckGo 的请求：返回值即 `safeFetch` 的结果，抛出即请求失败。 */
 let ddgReply: (() => Promise<Awaited<ReturnType<typeof netSafety.safeFetch>>>) | null = null
+/** 最近一次 DuckDuckGo 请求传给 `safeFetch` 的选项。 */
+let ddgOpts: Parameters<typeof netSafety.safeFetch>[1]
 mock.module('../net-safety.ts', () => ({
   ...netSafety,
-  safeFetch: (raw: string, opts: Parameters<typeof netSafety.safeFetch>[1]) =>
-    ddgReply ? ddgReply() : netSafety.safeFetch(raw, opts),
+  safeFetch: (raw: string, opts: Parameters<typeof netSafety.safeFetch>[1]) => {
+    ddgOpts = opts
+    return ddgReply ? ddgReply() : netSafety.safeFetch(raw, opts)
+  },
 }))
 
 const CLOUD: SearchSource = { name: 'cloud', provider: 'qywork', origin: 'http://x', key: 'k' }
@@ -472,6 +476,14 @@ describe('DuckDuckGo 来源', () => {
     })
   })
 
+  test('来源带有完全访问的裁决时请求不按地址裁决，否则按默认策略', async () => {
+    ddgReply = page('<html></html>')
+    await SEARCH_HANDLERS.duckduckgo(source, 'q', 5, signal())
+    expect(ddgOpts?.unrestricted).toBeUndefined()
+    await SEARCH_HANDLERS.duckduckgo({ name: 'duckduckgo', unrestricted: true }, 'q', 5, signal())
+    expect(ddgOpts?.unrestricted).toBe(true)
+  })
+
   test('连接失败与超时', async () => {
     ddgReply = () =>
       Promise.reject(new TypeError('Unable to connect. Is the computer able to access the url?'))
@@ -593,6 +605,25 @@ describe('web_search 的结果说明', () => {
       requestPermission: async () => ({ allowed: true }),
     }
   }
+
+  test('完全访问的裁决随调用传给端口', async () => {
+    const outcome: SearchOutcome = { ok: true, source: 'duckduckgo', hits: [], failures: [] }
+    const seen: unknown[] = []
+    const port = {
+      search: (...args: unknown[]) => {
+        seen.push(args[3])
+        return Promise.resolve(outcome)
+      },
+    }
+    const withPort = (extra: Partial<ToolContext>): ToolContext => ({
+      ...ctx(outcome),
+      ...extra,
+      port: ((key: unknown) => (key === SearchPort ? port : null)) as ToolContext['port'],
+    })
+    await webSearchTool.fn({ query: 'q' }, withPort({}))
+    await webSearchTool.fn({ query: 'q' }, withPort({ unrestrictedPaths: true }))
+    expect(seen).toEqual([false, true])
+  })
 
   test('写明来源；站点名称与日期写在链接之后', async () => {
     const r = await webSearchTool.fn(

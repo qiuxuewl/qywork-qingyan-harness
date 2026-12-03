@@ -1374,7 +1374,11 @@ describe('文件工具', () => {
     async (on_conflict) => {
       const root = await workspace()
       const target = join(root, 'missing-target.html')
-      await symlink(target, join(root, 'page.html'), 'file')
+      try {
+        await symlink(target, join(root, 'page.html'), 'file')
+      } catch {
+        return // Windows 上无权限创建符号链接时跳过
+      }
       const out = await registry().execute(
         'write_file',
         {
@@ -2364,6 +2368,22 @@ describe('probe_url', () => {
     expect(out.errorKind).toBe('bad_request')
   })
 
+  /** 「完全访问」模式下 `web_fetch` 不按地址裁决，探测地址同样不限主机；协议的限制不变。 */
+  test('完全访问下非回环地址不被拒绝，非 http/https 协议仍被拒绝', async () => {
+    const root = await workspace()
+    const full: ToolContext = {
+      ...ctx(root),
+      requestPermission: async () => ({ allowed: true, unrestrictedPaths: true }),
+    }
+    const probe = (probe_url: string) =>
+      registry().execute('run_command', { command: 'exit 0', probe_url, timeout_ms: 1500 }, full)
+
+    // 0.0.0.0 不是回环地址（分类为保留地址），连接不离开本机。此处只验证未被边界拒绝，探测失败是预期结果。
+    expect((await run(root, 'exit 0', 'http://0.0.0.0:19811/', 1500)).errorKind).toBe('bad_request')
+    expect((await probe('http://0.0.0.0:19811/')).errorKind).toBe('probe_failed')
+    expect((await probe('file:///etc/passwd')).errorKind).toBe('bad_request')
+  }, 20_000)
+
   /** 启动真实服务、实际探测并关闭：这是整个功能的验收。 */
   test('启动服务、获取响应、进程随调用结束而退出', async () => {
     const root = await workspace()
@@ -2550,7 +2570,11 @@ describe('写路径的软链边界', () => {
     const outside = await mkdtemp(join(tmpdir(), 'qy-out-'))
 
     // 1. 悬挂软链：目标尚不存在，realpath 会失败，但写入仍会跟随它。
-    await symlink(join(outside, '还不存在.txt'), join(root, 'dangling'))
+    try {
+      await symlink(join(outside, '还不存在.txt'), join(root, 'dangling'))
+    } catch {
+      return // Windows 上无权限创建符号链接时跳过
+    }
     expect(resolveInWorkspace(root, 'dangling')).rejects.toThrow(PathEscapeError)
 
     // 2. 已存在的软链。

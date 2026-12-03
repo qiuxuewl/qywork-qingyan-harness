@@ -168,6 +168,34 @@ describe('web_fetch 的安全检查', () => {
     expect(r.errorKind).toBe('blocked_by_policy')
   })
 
+  /** 原始失败形状：完全访问模式下 `run_command` 可以访问的地址，`web_fetch` 以 blocked_by_policy 拒绝。 */
+  test('完全访问下回环地址不被拦截，自动审批下同一地址被拦截', async () => {
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: () => new Response('内部页面', { headers: { 'content-type': 'text/plain' } }),
+    })
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const denied = await webFetchTool.fn({ url }, ctx())
+      expect(denied.errorKind).toBe('blocked_by_policy')
+
+      const r = await webFetchTool.fn({ url }, { ...ctx(), unrestrictedPaths: true })
+      expect(r.status).toBe('success')
+      expect((r.data as { content: string }).content).toBe('内部页面')
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  test('完全访问下 file:// 仍被拦截', async () => {
+    const r = await webFetchTool.fn(
+      { url: 'file:///etc/passwd' },
+      { ...ctx(), unrestrictedPaths: true },
+    )
+    expect(r.errorKind).toBe('blocked_by_policy')
+  })
+
   test('缺少 url 时直接失败', async () => {
     expect((await webFetchTool.fn({}, ctx())).status).toBe('failure')
   })

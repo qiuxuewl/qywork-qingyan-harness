@@ -28,8 +28,9 @@ export function makeSearchPort(
   browser?: BrowserSearchPort,
 ): SearchPort {
   return {
-    async search(query, count, signal): Promise<SearchOutcome> {
-      const routed = await router.search(searchSources(config, browser), query, count, signal)
+    async search(query, count, signal, unrestricted): Promise<SearchOutcome> {
+      const sources = searchSources(config, browser, unrestricted)
+      const routed = await router.search(sources, query, count, signal)
       if (!routed.ok) return routed
       const { source, hits, charge, failures } = routed
       // 花费的 `model` 写来源名称：逐请求表与用量页据此区分云端与用户自己的 Key。
@@ -50,8 +51,12 @@ export function makeSearchPort(
   }
 }
 
-/** 本次可用的来源，按尝试顺序排列。 */
-export function searchSources(config: QyConfig, browser?: BrowserSearchPort): SearchSource[] {
+/** 本次可用的来源，按尝试顺序排列。`unrestricted` 为真时本次调用带有「完全访问」的裁决，写入 DuckDuckGo 来源。 */
+export function searchSources(
+  config: QyConfig,
+  browser?: BrowserSearchPort,
+  unrestricted = false,
+): SearchSource[] {
   const sources: SearchSource[] = []
   const cloud = config.providers[CLOUD_PROVIDER]
   if (cloud?.apiKey && cloud.baseUrl) {
@@ -64,7 +69,7 @@ export function searchSources(config: QyConfig, browser?: BrowserSearchPort): Se
   }
   const deepseek = deepseekKeyOf(config)
   if (deepseek) sources.push({ name: 'deepseek', ...deepseek })
-  sources.push({ name: 'duckduckgo' })
+  sources.push({ name: 'duckduckgo', ...(unrestricted ? { unrestricted: true as const } : {}) })
   if (browser) sources.push({ name: 'browser', page: browser })
   return sources
 }

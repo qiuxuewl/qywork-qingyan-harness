@@ -16,6 +16,13 @@ describe('可用来源', () => {
     expect(searchSources(config)).toEqual([{ name: 'duckduckgo' }])
   })
 
+  test('本次调用带有完全访问的裁决时，DuckDuckGo 来源不按地址裁决', () => {
+    const config: QyConfig = { providers: {} }
+    expect(searchSources(config, undefined, true)).toEqual([
+      { name: 'duckduckgo', unrestricted: true },
+    ])
+  })
+
   test('已登录：云端排在第一位，地址去掉末尾的斜杠', () => {
     const config: QyConfig = {
       providers: {

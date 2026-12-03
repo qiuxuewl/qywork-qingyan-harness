@@ -590,7 +590,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         probe_url: {
           type: 'string',
           description:
-            '要验证的本机地址（只接受 localhost / 127.x / ::1，端口任意）。' +
+            '要验证的本机地址（「自动审批」模式下只接受 localhost / 127.x / ::1，端口任意）。' +
             '提供该参数时，执行流程变为「启动服务 → 等待就绪 → 获取一次响应 → 关闭」：' +
             '命令无需自行退出，探测成功即停止。用于验证 dev server、静态服务器能否启动、页面能否打开。',
         },
@@ -644,11 +644,12 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
        * （见 `net-safety.ts` 文件头：127.0.0.1 上可能运行 qy 自身的 API）。
        * 此处方向相反、边界也相反：只允许回环地址，其余一律拒绝。
        * 任何放宽都会使它成为绕开 SSRF 防护的第二条网络访问通道。
+       * 「完全访问」模式下 `web_fetch` 不按地址裁决（`net-safety.ts` 的 `unrestricted`），此处同样不限主机。
        */
       const probeRaw = typeof args.probe_url === 'string' ? args.probe_url.trim() : ''
       let probeUrl: URL | null = null
       if (probeRaw) {
-        const checked = loopbackTarget(probeRaw)
+        const checked = probeTarget(probeRaw, ctx.unrestrictedPaths === true)
         if (!checked.ok)
           return {
             status: 'failure',
@@ -1446,7 +1447,7 @@ function deliverStreams(
 }
 
 /**
- * 只接受本机回环地址。
+ * 探测地址只接受 http/https；`anyHost` 为假时只接受本机回环地址，为真（「完全访问」模式）时不限主机。
  *
  * 主机名一律不做 DNS 解析。解析等于把名称的指向交给外部决定：
  * `dev.example.com` 今天解析到 127.0.0.1、明天可能解析到公网，而是否放行在解析时
@@ -1455,7 +1456,10 @@ function deliverStreams(
  * IP 判定复用 `classifyAddress`，不另写匹配：`::ffff:127.0.0.1` 与
  * `::ffff:7f00:1` 是同一个地址，按写法枚举总会遗漏某种写法（该函数的注释中有同一结论）。
  */
-function loopbackTarget(raw: string): { ok: true; url: URL } | { ok: false; why: string } {
+function probeTarget(
+  raw: string,
+  anyHost: boolean,
+): { ok: true; url: URL } | { ok: false; why: string } {
   let url: URL
   try {
     url = new URL(raw)
@@ -1465,6 +1469,7 @@ function loopbackTarget(raw: string): { ok: true; url: URL } | { ok: false; why:
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     return { ok: false, why: `probe_url 只支持 http/https，收到 ${url.protocol}` }
   }
+  if (anyHost) return { ok: true, url }
   // URL 会把 IPv6 主机放在方括号中，判定前先去除方括号。
   const host = url.hostname.replace(/^\[|\]$/g, '')
   const named = host === 'localhost' || host.endsWith('.localhost')

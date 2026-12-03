@@ -5,6 +5,7 @@
  *
  * 1. 必须经过 SSRF 防护（`net-safety.ts`）。URL 来自模型，模型的 URL 来自它读取的
  *    网页内容；不拦截内网地址时，模型可以经本工具发起 SSRF 请求。
+ *    「完全访问」模式下只核对协议（`ctx.unrestrictedPaths`），与该模式下 `run_command` 的出网范围一致。
  * 2. 产出进入 sink。网页正文是典型的不可重放内容：同一个 URL 次日获取的
  *    不是同一份字节。截断丢弃的部分无法再取回，因此必须先落盘。
  */
@@ -26,7 +27,7 @@ export const webFetchTool: ToolSpec = {
   name: 'web_fetch',
   description:
     '抓取一个网页并返回正文（HTML 会转为纯文本）。用于阅读文档、查看 issue、查询 API 说明。' +
-    '只允许 http/https 且不能指向内网地址。超长正文会自动保存，用 read_resource 取回全文。',
+    '只允许 http/https；「自动审批」模式下不能指向内网地址。超长正文会自动保存，用 read_resource 取回全文。',
   parameters: {
     type: 'object',
     properties: {
@@ -53,7 +54,10 @@ export const webFetchTool: ToolSpec = {
 
     let res: Awaited<ReturnType<typeof safeFetch>>
     try {
-      res = await safeFetch(url, { signal: ctx.signal })
+      res = await safeFetch(url, {
+        signal: ctx.signal,
+        ...(ctx.unrestrictedPaths ? { unrestricted: true } : {}),
+      })
     } catch (err) {
       return {
         status: 'failure',
@@ -226,7 +230,7 @@ export const webSearchTool: ToolSpec = {
 
     const port = ctx.port(SearchPort)
     if (!port) return { status: 'failure', message: '联网搜索不可用', errorKind: 'network_error' }
-    const outcome = await port.search(query, limit, ctx.signal)
+    const outcome = await port.search(query, limit, ctx.signal, ctx.unrestrictedPaths === true)
 
     if (!outcome.ok) {
       return {

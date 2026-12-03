@@ -42,7 +42,13 @@ export type SearchOutcome =
   | { ok: false; failures: SearchFailure[] }
 
 export interface SearchPort {
-  search(query: string, count: number, signal: AbortSignal): Promise<SearchOutcome>
+  /** `unrestricted` 为真表示本次调用带有「完全访问」的裁决：经地址检查发出请求的来源（DuckDuckGo）只核对协议。 */
+  search(
+    query: string,
+    count: number,
+    signal: AbortSignal,
+    unrestricted?: boolean,
+  ): Promise<SearchOutcome>
 }
 
 export const SearchPort = definePort<SearchPort>('search')
