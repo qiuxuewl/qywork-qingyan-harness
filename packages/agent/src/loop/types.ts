@@ -41,11 +41,16 @@ export interface LoopDeps {
   /** 已拼接完成的三层冻结前缀。 */
   systemPrompt: string
   /**
-   * 需要随上下文增长重申的正文与间隔。占用每跨过 `everyTokens` 的一个整数倍，`text` 作为执行事实追加到
-   * transcript 末尾一次（`RunState.notify`）：系统提示词只在上下文开头出现一次，上下文较长时其中由用户编写的
-   * 内容与当前位置相距很远。未提供时不重申。
+   * 需要随上下文增长重申的正文与间隔。占用每跨过 `everyTokens` 的一个整数倍，以及每次压缩生效之后，
+   * `text` 作为执行事实追加到 transcript 末尾一次（`RunState.notify`）：系统提示词只在上下文开头出现一次，
+   * 上下文较长时其中由用户编写的内容与当前位置相距很远。未提供时不重申。
    */
   reminder?: { text: string; everyTokens: number }
+  /**
+   * 每轮开始时追加一次的执行事实（`RunState.notify`），位于本轮的用户消息之后、第一次请求之前。
+   * 与 `reminder` 互不影响：两者同时到达时本项在前。未提供时不追加。
+   */
+  runNotice?: string
   /**
    * 取出当前标记为「调整方向」的跟进消息。每个 step 边界调用一次，没有时返回空数组。
    *

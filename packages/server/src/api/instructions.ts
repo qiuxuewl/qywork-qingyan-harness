@@ -1,15 +1,14 @@
 /**
  * 用户提示词文件的读写接口。
  *
- * 文件清单、所在目录与字符上限都取自 `@qywork/runtime`（`instructions/files.ts`），与会话装配系统提示词时
- * 读取的是同一组文件：此处另行列举时，设置页保存的文件与模型收到的文件可能不是同一份。
+ * 文件清单、所在目录、各文件进入上下文的位置与字符上限都取自 `@qywork/runtime`（`instructions/files.ts`），
+ * 与会话读取的是同一组文件：此处另行列举时，设置页保存的文件与模型收到的文件可能不是同一份。
  *
  * 路径参数只接受清单中的文件名，不拼接其他名称。
  */
 
 import {
   INSTRUCTION_FILES,
-  INSTRUCTION_MAX_CHARS,
   instructionsDir,
   isInstructionFile,
   readInstructions,
@@ -27,8 +26,7 @@ export const handleInstructionsApi: ApiHandler = async (url, req) => {
     const texts = readInstructions()
     return json({
       dir: instructionsDir(),
-      maxChars: INSTRUCTION_MAX_CHARS,
-      files: INSTRUCTION_FILES.map((name) => ({ name, content: texts[name] })),
+      files: INSTRUCTION_FILES.map((file) => ({ ...file, content: texts[file.name] })),
     })
   }
 

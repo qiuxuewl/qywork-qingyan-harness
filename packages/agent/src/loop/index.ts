@@ -127,6 +127,8 @@ export class AgentLoop {
     const host = this.host
 
     try {
+      // 此时 transcript 为空，历史的末尾是本轮的用户消息，可以追加一条用户消息。
+      if (this.deps.runNotice) run.notify(this.deps.runNotice)
       for (; ; run.requestTurn++) {
         if (input.signal.aborted) {
           run.stopReason = 'user_interrupt'
@@ -138,16 +140,25 @@ export class AgentLoop {
 
         // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
         let req = this.buildRequest(run)
-        // 到达重申间隔时把正文追加到 transcript 末尾，再按追加后的 transcript 重新装配。
+        // 到达重申间隔，或上次查看以来有压缩生效时，把正文追加到 transcript 末尾，再按追加后的 transcript 重新装配。
         // 此处是请求的边界，transcript 末尾是用户消息或一批完整的工具结果，可以追加一条用户消息。
-        if (this.deps.reminder && run.reminderDue(run.occupancyOf(req))) {
-          run.notify(this.deps.reminder.text)
+        // 执行工具之前的压缩、容量拒绝后的压缩与本轮开始之前的压缩都在到达此处时重申。
+        const reminder = this.deps.reminder
+        if (reminder && run.reminderDue(run.occupancyOf(req))) {
+          run.notify(reminder.text)
           req = this.buildRequest(run)
         }
         const turn = new TurnState(run, req, breakdownOf(req, run.density))
         run.rebaseAnchor(turn.req, turn.breakdown)
 
         if ((yield* compactBeforeSend(host, run, turn)) === 'interrupted') break
+        // 发送前的压缩生效时在此重申，压缩后的第一次请求即携带它。尚未发送，transcript 末尾与上方相同。
+        // 只按压缩判定，不再比较占用：上方追加的重申本身使占用增加，再比较一次可能连续追加两条。
+        if (reminder && run.compactedSinceReminder()) {
+          run.notify(reminder.text)
+          turn.req = this.buildRequest(run)
+          turn.breakdown = breakdownOf(turn.req, run.density)
+        }
 
         // 前缀漂移只记录日志，不拦截请求：拦截会把计费问题变为功能故障。
         // 但必须记录：缓存失效本身不产生任何报错，不记录则无法发现。

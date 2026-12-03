@@ -1,7 +1,11 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
-import { loadInstructions, saveInstruction } from '../../lib/store/index.ts'
+import {
+  type InstructionFileEntry,
+  loadInstructions,
+  saveInstruction,
+} from '../../lib/store/index.ts'
 import { DocEditor } from './DocEditor.tsx'
 import { LoadState } from './LoadState.tsx'
 import { PathLine } from './Page.tsx'
@@ -14,10 +18,16 @@ import { PathLine } from './Page.tsx'
  */
 const [drafts, setDrafts] = createSignal<Record<string, string>>({})
 
+/** 各位置的说明：正文进入上下文的位置在界面上只有此处标明。 */
+const PLACEMENT_NOTE: Record<InstructionFileEntry['placement'], string> = {
+  system: '追加在内置系统提示词之后，上下文增长与压缩后重申',
+  run_start: '每条消息开始时附在消息之后',
+}
+
 /**
- * 提示词：用户编写的几份文件，正文追加在内置系统提示词之后。
+ * 提示词：用户编写的几份文件，正文按各自的位置进入上下文。
  *
- * 文件清单、顺序与所在目录由服务端给出，本页不列举文件名：服务端与会话读取的是同一份清单，
+ * 文件清单、顺序、位置、字符上限与所在目录由服务端给出，本页不列举文件名：服务端与会话读取的是同一份清单，
  * 本页另行列举时可能显示一份模型不读取的文件。
  */
 export default function PromptsSettings() {
@@ -88,16 +98,19 @@ export default function PromptsSettings() {
           {/* 不按文件重建编辑区：保存后文件对象更新，重建会使输入框失去焦点。 */}
           <Show when={current()}>
             {(file) => (
-              <DocEditor
-                label={file().name}
-                text={text(file())}
-                maxChars={d().maxChars}
-                dirty={text(file()) !== file().content}
-                busy={busy()}
-                error={error()}
-                onText={(next) => setDrafts((all) => ({ ...all, [file().name]: next }))}
-                onSave={() => void save(file())}
-              />
+              <>
+                <p class="field-hint">{PLACEMENT_NOTE[file().placement]}</p>
+                <DocEditor
+                  label={file().name}
+                  text={text(file())}
+                  maxChars={file().maxChars}
+                  dirty={text(file()) !== file().content}
+                  busy={busy()}
+                  error={error()}
+                  onText={(next) => setDrafts((all) => ({ ...all, [file().name]: next }))}
+                  onSave={() => void save(file())}
+                />
+              </>
             )}
           </Show>
         </>

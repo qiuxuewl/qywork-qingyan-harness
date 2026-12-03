@@ -28,7 +28,7 @@ import { envelopeHeadTokens } from '@qywork/core'
 import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '../progress.ts'
-import type { ToolContextBase, ToolRegistry } from '../registry.ts'
+import { compactionEpoch, type ToolContextBase, type ToolRegistry } from '../registry.ts'
 import { type CompactThreshold, envelopeHashOf, runDensity } from './request.ts'
 import type { CompactionPort, LoopDeps, LoopPersistence, RunInput } from './types.ts'
 
@@ -214,22 +214,43 @@ export class RunState {
     this.reminderMark = this.reminderEvery
       ? Math.floor((input.anchor?.tokens ?? 0) / this.reminderEvery)
       : 0
+    this.remindedEpoch = input.contextEstimate ? -1 : 0
   }
 
   /** 重申的间隔（token），0 表示不重申。 */
   private readonly reminderEvery: number
   /** 最近一次查看时占用所在的区间：占用除以间隔的整数部分。 */
   private reminderMark: number
+  /**
+   * 最近一次查看时本 run 已生效的压缩次数（`compactionEpoch`）。
+   * 初值在本 run 开始之前有一次压缩、其后还没有请求回执时为 -1（`RunInput.contextEstimate` 非空），
+   * 第一次查看即判定为有压缩生效：两轮之间的手动压缩与上一轮末尾的压缩由此覆盖。
+   */
+  private remindedEpoch: number
 
   /**
-   * 占用自上次查看以来是否跨过了重申间隔的整数倍，并记录当前所在的区间。
-   * 压缩后占用下降，区间随之下调，占用再次增长到下一个整数倍时才返回 true。
+   * 是否应当重申：占用自上次查看以来跨过了重申间隔的整数倍，或其间有压缩生效。两项都记录当前值。
+   * 压缩后占用下降，区间随之下调，占用再次增长到下一个整数倍时才因间隔返回 true。
    */
   reminderDue(occupancy: number): boolean {
     if (!this.reminderEvery) return false
     const mark = Math.floor(occupancy / this.reminderEvery)
-    const due = mark > this.reminderMark
+    const crossed = mark > this.reminderMark
     this.reminderMark = mark
+    return this.compactedSinceReminder() || crossed
+  }
+
+  /**
+   * 自上次查看以来是否有压缩生效，并记录当前的压缩次数。
+   *
+   * 压缩把较早的内容折叠为摘要，保留的尾部中即使还有一条较早的重申，它与末尾的距离也可达数万 token，
+   * 因此每次压缩生效后都重申一次，不按「请求中是否还有重申」判定。
+   */
+  compactedSinceReminder(): boolean {
+    if (!this.reminderEvery) return false
+    const epoch = compactionEpoch(this.ctx.state)
+    const due = epoch > this.remindedEpoch
+    this.remindedEpoch = epoch
     return due
   }
 

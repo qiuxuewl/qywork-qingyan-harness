@@ -43,15 +43,16 @@ function type(area: HTMLTextAreaElement, value: string) {
 
 test('修改后保存当前文件；切换文件时草稿保留；超过上限或保存失败时不丢失草稿', async () => {
   const files = [
-    { name: 'SOUL.md', content: '' },
-    { name: 'AGENTS.md', content: '旧守则' },
-    { name: 'SYSTEM_PROMPT.md', content: '' },
+    { name: 'SOUL.md', content: '', placement: 'system', maxChars: 20 },
+    { name: 'AGENTS.md', content: '旧守则', placement: 'system', maxChars: 20 },
+    { name: 'SYSTEM_PROMPT.md', content: '', placement: 'system', maxChars: 20 },
+    { name: 'REMINDER.md', content: '', placement: 'run_start', maxChars: 5 },
   ]
   const puts: { name: string; content: string }[] = []
   let fail = false
   store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     if (path === '/api/instructions') {
-      return { dir: 'C:\\Users\\u\\.qywork', maxChars: 20, files: structuredClone(files) } as T
+      return { dir: 'C:\\Users\\u\\.qywork', files: structuredClone(files) } as T
     }
     const prefix = '/api/instructions/'
     if (path.startsWith(prefix) && init?.method === 'PUT') {
@@ -75,8 +76,15 @@ test('修改后保存当前文件；切换文件时草稿保留；超过上限�
     const area = () => host.querySelector<HTMLTextAreaElement>('textarea.doc-area')!
     const save = () =>
       Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '保存')!
-    expect(tabs().map((t) => t.textContent)).toEqual(['SOUL.md', 'AGENTS.md', 'SYSTEM_PROMPT.md'])
+    expect(tabs().map((t) => t.textContent)).toEqual([
+      'SOUL.md',
+      'AGENTS.md',
+      'SYSTEM_PROMPT.md',
+      'REMINDER.md',
+    ])
     expect(host.querySelector('.path-line')?.textContent).toBe('C:\\Users\\u\\.qywork')
+    const note = () => host.querySelector('.field-hint')?.textContent
+    expect(note()).toBe('追加在内置系统提示词之后，上下文增长与压缩后重申')
     expect(area().value).toBe('')
     expect(save().disabled).toBe(true)
 
@@ -108,6 +116,13 @@ test('修改后保存当前文件；切换文件时草稿保留；超过上限�
     expect(save().disabled).toBe(true)
     expect(host.querySelector('.doc-count')?.classList.contains('bad')).toBe(true)
     expect(host.querySelector('.doc-count')?.textContent).toBe('21 / 20')
+
+    // 每条消息提醒：标明位置，字符上限取该文件自己的值。
+    fire(tabs()[3]!, 'click')
+    expect(note()).toBe('每条消息开始时附在消息之后')
+    type(area(), '123456')
+    expect(host.querySelector('.doc-count')?.textContent).toBe('6 / 5')
+    expect(save().disabled).toBe(true)
   } finally {
     dispose()
     host.remove()

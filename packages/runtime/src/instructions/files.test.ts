@@ -2,7 +2,7 @@
  * 用户提示词文件。
  *
  * 覆盖范围：`instructions/files.ts` 的读取、写入与段落拼装，以及 `session/turn/drive.ts` 的 `makeLoop`
- * 把该段落写入系统提示词的位置。接口一侧由 `server/src/api/instructions.test.ts` 覆盖。
+ * 把各段落交给对话循环的位置：系统提示词、重申与每轮开始时的提醒。接口一侧由 `server/src/api/instructions.test.ts` 覆盖。
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -17,13 +17,22 @@ import * as drive from '../session/turn/drive.ts'
 import type { SessionState } from '../session/types.ts'
 import { Session } from '../session.ts'
 import {
-  INSTRUCTION_MAX_CHARS,
   INSTRUCTION_REMINDER_TOKENS,
+  type InstructionTexts,
   instructionsPrompt,
   instructionsReminder,
   readInstructions,
+  runReminder,
   writeInstruction,
 } from './files.ts'
+
+/** 全部为空的正文，各用例在其上填写。 */
+const EMPTY: InstructionTexts = {
+  'SOUL.md': '',
+  'AGENTS.md': '',
+  'SYSTEM_PROMPT.md': '',
+  'REMINDER.md': '',
+}
 
 const dirs: string[] = []
 const homeBefore = process.env.QYWORK_HOME
@@ -49,7 +58,7 @@ async function home(): Promise<string> {
 describe('读取与写入', () => {
   test('文件不存在时正文为空串；写入后读取到同一份正文', async () => {
     const dir = await home()
-    expect(readInstructions()).toEqual({ 'SOUL.md': '', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': '' })
+    expect(readInstructions()).toEqual(EMPTY)
     expect(writeInstruction('AGENTS.md', '修改前先读取文件\n')).toEqual({ ok: true })
     expect(await readFile(join(dir, 'AGENTS.md'), 'utf8')).toBe('修改前先读取文件\n')
     expect(readInstructions()['AGENTS.md']).toBe('修改前先读取文件\n')
@@ -58,22 +67,24 @@ describe('读取与写入', () => {
   test('超过字符上限时不写入，原文件不变', async () => {
     const dir = await home()
     await writeFile(join(dir, 'SOUL.md'), '原有内容', 'utf8')
-    const result = writeInstruction('SOUL.md', 'x'.repeat(INSTRUCTION_MAX_CHARS + 1))
+    const result = writeInstruction('SOUL.md', 'x'.repeat(20_001))
     expect(result.ok).toBe(false)
     expect(await readFile(join(dir, 'SOUL.md'), 'utf8')).toBe('原有内容')
+    // 上限按文件判定。
+    expect(writeInstruction('SOUL.md', 'x'.repeat(1001)).ok).toBe(true)
+    expect(writeInstruction('REMINDER.md', 'x'.repeat(1001)).ok).toBe(false)
+    expect(writeInstruction('REMINDER.md', 'x'.repeat(1000)).ok).toBe(true)
   })
 })
 
 describe('写入系统提示词的段落', () => {
   test('全部为空或只有空白时为空串', () => {
-    expect(instructionsPrompt({ 'SOUL.md': '', 'AGENTS.md': ' \n', 'SYSTEM_PROMPT.md': '' })).toBe(
-      '',
-    )
+    expect(instructionsPrompt({ ...EMPTY, 'AGENTS.md': ' \n' })).toBe('')
   })
 
   test('只列出有正文的文件，按固定顺序，各自放在带文件名的标签中', () => {
     const text = instructionsPrompt({
-      'SOUL.md': '',
+      ...EMPTY,
       'AGENTS.md': '# 守则\n\n修改前先读取文件\n',
       'SYSTEM_PROMPT.md': '回复使用中文',
     })
@@ -85,16 +96,29 @@ describe('写入系统提示词的段落', () => {
   })
 
   test('重申的正文与系统提示词中的正文块相同；全部为空时不重申', () => {
-    const texts = { 'SOUL.md': '回答保持简短', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': '回复使用中文' }
+    const texts = { ...EMPTY, 'SOUL.md': '回答保持简短', 'SYSTEM_PROMPT.md': '回复使用中文' }
     const blocks =
       '<instructions file="SOUL.md">\n回答保持简短\n</instructions>\n\n' +
       '<instructions file="SYSTEM_PROMPT.md">\n回复使用中文\n</instructions>'
     expect(instructionsPrompt(texts).endsWith(blocks)).toBe(true)
     expect(instructionsReminder(texts).endsWith(blocks)).toBe(true)
     expect(instructionsReminder(texts).startsWith('重申用户提示词')).toBe(true)
-    expect(instructionsReminder({ 'SOUL.md': '', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': ' ' })).toBe(
-      '',
-    )
+    expect(instructionsReminder({ ...EMPTY, 'SYSTEM_PROMPT.md': ' ' })).toBe('')
+  })
+
+  test('每条消息提醒不进入系统提示词与重申，只出现在每轮开始时的提醒中', () => {
+    const texts = { ...EMPTY, 'SOUL.md': '回答保持简短', 'REMINDER.md': '完成前先验证\n' }
+    expect(instructionsPrompt(texts)).not.toContain('完成前先验证')
+    expect(instructionsReminder(texts)).not.toContain('完成前先验证')
+    expect(
+      runReminder(texts).endsWith(
+        '<instructions file="REMINDER.md">\n完成前先验证\n</instructions>',
+      ),
+    ).toBe(true)
+    expect(runReminder(texts)).not.toContain('回答保持简短')
+    // 只有它有正文时，系统提示词不追加任何段落。
+    expect(instructionsPrompt({ ...EMPTY, 'REMINDER.md': '完成前先验证' })).toBe('')
+    expect(runReminder({ ...EMPTY, 'SOUL.md': '回答保持简短', 'REMINDER.md': ' ' })).toBe('')
   })
 })
 
@@ -115,6 +139,7 @@ async function systemPrompt(extraSystem?: string): Promise<{
   prompt: string
   builtin: string
   reminder: { text: string; everyTokens: number } | undefined
+  runNotice: string | undefined
 }> {
   const store = new Store({ path: ':memory:' })
   const session = new Session({
@@ -132,7 +157,13 @@ async function systemPrompt(extraSystem?: string): Promise<{
         st: SessionState,
         m: string,
         adapter: unknown,
-      ): { deps: { systemPrompt: string; reminder?: { text: string; everyTokens: number } } }
+      ): {
+        deps: {
+          systemPrompt: string
+          reminder?: { text: string; everyTokens: number }
+          runNotice?: string
+        }
+      }
     }
   ).makeLoop(state, 'deepseek-flash', {
     spec: lookupModel('deepseek-flash', 'openai_chat_completions'),
@@ -144,7 +175,12 @@ async function systemPrompt(extraSystem?: string): Promise<{
     new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
   )
   store.close()
-  return { prompt: loop.deps.systemPrompt, builtin, reminder: loop.deps.reminder }
+  return {
+    prompt: loop.deps.systemPrompt,
+    builtin,
+    reminder: loop.deps.reminder,
+    runNotice: loop.deps.runNotice,
+  }
 }
 
 describe('会话的系统提示词', () => {
@@ -167,9 +203,20 @@ describe('会话的系统提示词', () => {
 
   test('没有这些文件时与内置部分逐字节相同，提示缓存的前缀不变', async () => {
     await home()
-    const { prompt, builtin, reminder } = await systemPrompt()
+    const { prompt, builtin, reminder, runNotice } = await systemPrompt()
     expect(prompt).toBe(builtin)
     expect(reminder).toBeUndefined()
+    expect(runNotice).toBeUndefined()
+  })
+
+  test('每条消息提醒有正文时交给对话循环，系统提示词与内置部分仍逐字节相同', async () => {
+    await home()
+    writeInstruction('REMINDER.md', '完成前先验证')
+    const { prompt, builtin, reminder, runNotice } = await systemPrompt()
+    expect(prompt).toBe(builtin)
+    expect(reminder).toBeUndefined()
+    expect(runNotice).toBe(runReminder(readInstructions()))
+    expect(runNotice).toContain('完成前先验证')
   })
 
   /** 原始失败形状：上下文较长时模型逐渐不再遵循用户提示词，它只在系统提示词的开头出现一次。 */

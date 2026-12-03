@@ -94,8 +94,8 @@ export {
 // 用户编写的提示词文件：server 的设置接口与会话的系统提示词共用同一份读取实现
 export {
   INSTRUCTION_FILES,
-  INSTRUCTION_MAX_CHARS,
   type InstructionFile,
+  type InstructionPlacement,
   instructionsDir,
   isInstructionFile,
   readInstructions,

@@ -150,6 +150,7 @@ export {
   ensureModelCatalog,
   explainApiError,
   extensionsRevision,
+  type InstructionFileEntry,
   importMcp,
   importSkill,
   installPlugin,

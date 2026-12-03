@@ -823,11 +823,19 @@ export async function saveMemoryEntry(
 
 // ───────────────────────── 提示词 ─────────────────────────
 
-/** 用户编写的提示词文件：位于全局数据目录，正文追加在内置系统提示词之后。清单与顺序由服务端决定。 */
+/**
+ * 用户编写的提示词文件：位于全局数据目录。清单、顺序、各文件进入上下文的位置与字符上限由服务端决定。
+ * `placement`：`system` 追加在内置系统提示词之后并在上下文中重申，`run_start` 每轮开始时附在用户消息之后。
+ */
+export interface InstructionFileEntry {
+  name: string
+  content: string
+  placement: 'system' | 'run_start'
+  maxChars: number
+}
 export interface InstructionsPayload {
   dir: string
-  maxChars: number
-  files: { name: string; content: string }[]
+  files: InstructionFileEntry[]
 }
 export function loadInstructions(): Promise<InstructionsPayload> {
   return client.api<InstructionsPayload>('/api/instructions')

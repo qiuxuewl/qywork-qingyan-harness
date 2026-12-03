@@ -12,6 +12,7 @@ import {
   instructionsPrompt,
   instructionsReminder,
   readInstructions,
+  runReminder,
 } from '../../instructions/files.ts'
 import { buildSystemPrompt } from '../../prompt.ts'
 import { makeSummarizer } from '../../summarizer.ts'
@@ -164,6 +165,7 @@ export function makeLoop(
   const custom = instructionsPrompt(instructions)
   const prefix = custom ? `${base}\n\n${custom}` : base
   const reminder = instructionsReminder(instructions)
+  const opening = runReminder(instructions)
   const providerName = resolveModel(session.opts.config, target)?.provider
   return new AgentLoop({
     adapter,
@@ -174,6 +176,8 @@ export function makeLoop(
       : prefix,
     // 用户提示词随上下文增长在末尾重申；没有正文时不提供。
     ...(reminder ? { reminder: { text: reminder, everyTokens: INSTRUCTION_REMINDER_TOKENS } } : {}),
+    // 用户编写的每条消息提醒，每轮开始时附在用户消息之后；没有正文时不提供。
+    ...(opening ? { runNotice: opening } : {}),
     ...(session.opts.followUps
       ? {
           followUps: async () => {

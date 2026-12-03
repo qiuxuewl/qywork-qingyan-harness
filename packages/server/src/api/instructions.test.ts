@@ -9,7 +9,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { INSTRUCTION_MAX_CHARS, readInstructions } from '@qywork/runtime'
+import { readInstructions } from '@qywork/runtime'
 import { handleInstructionsApi } from './instructions.ts'
 import type { ApiRequestDeps } from './types.ts'
 
@@ -40,20 +40,19 @@ const put = (name: string, content: unknown) =>
     body: JSON.stringify({ content }),
   })
 
-test('列表按固定顺序返回三份文件，不存在的文件正文为空串', async () => {
+test('列表按固定顺序返回各份文件及其位置与字符上限，不存在的文件正文为空串', async () => {
   const dir = await home()
   await writeFile(join(dir, 'AGENTS.md'), '先读取再修改\n', 'utf8')
   const body = (await (await call('/api/instructions'))!.json()) as {
     dir: string
-    maxChars: number
-    files: { name: string; content: string }[]
+    files: { name: string; content: string; placement: string; maxChars: number }[]
   }
   expect(body.dir).toBe(dir)
-  expect(body.maxChars).toBe(INSTRUCTION_MAX_CHARS)
   expect(body.files).toEqual([
-    { name: 'SOUL.md', content: '' },
-    { name: 'AGENTS.md', content: '先读取再修改\n' },
-    { name: 'SYSTEM_PROMPT.md', content: '' },
+    { name: 'SOUL.md', placement: 'system', maxChars: 20_000, content: '' },
+    { name: 'AGENTS.md', placement: 'system', maxChars: 20_000, content: '先读取再修改\n' },
+    { name: 'SYSTEM_PROMPT.md', placement: 'system', maxChars: 20_000, content: '' },
+    { name: 'REMINDER.md', placement: 'run_start', maxChars: 1000, content: '' },
   ])
 })
 
@@ -64,7 +63,12 @@ test('写入后文件落在全局数据目录，会话读取到同一份正文',
   expect(readInstructions()['SOUL.md']).toBe('回答保持简短')
   // 写入空串即清空该文件，其余文件不变。
   expect((await put('SOUL.md', ''))!.status).toBe(200)
-  expect(readInstructions()).toEqual({ 'SOUL.md': '', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': '' })
+  expect(readInstructions()).toEqual({
+    'SOUL.md': '',
+    'AGENTS.md': '',
+    'SYSTEM_PROMPT.md': '',
+    'REMINDER.md': '',
+  })
 })
 
 test('清单之外的文件名、缺少正文与超过上限的正文被拒绝，不写入任何文件', async () => {
@@ -72,7 +76,10 @@ test('清单之外的文件名、缺少正文与超过上限的正文被拒绝�
   expect((await put('config.json', '{}'))!.status).toBe(404)
   expect((await put('../SOUL.md', 'x'))!.status).toBe(404)
   expect((await put('SOUL.md', 1))!.status).toBe(400)
-  expect((await put('SOUL.md', 'x'.repeat(INSTRUCTION_MAX_CHARS + 1)))!.status).toBe(422)
+  expect((await put('SOUL.md', 'x'.repeat(20_001)))!.status).toBe(422)
+  // 上限按文件判定：每条消息提醒的上限小于其余各份。
+  expect((await put('REMINDER.md', 'x'.repeat(1001)))!.status).toBe(422)
+  expect((await put('REMINDER.md', 'x'.repeat(1000)))!.status).toBe(200)
   expect(await readFile(join(dir, 'config.json'), 'utf8').catch(() => null)).toBeNull()
   expect(await readFile(join(dir, 'SOUL.md'), 'utf8').catch(() => null)).toBeNull()
 })
