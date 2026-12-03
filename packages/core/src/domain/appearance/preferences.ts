@@ -20,8 +20,11 @@ export const THEME_PREFS: readonly ThemePref[] = ['system', 'light', 'dark']
 
 export const FOLLOW_UP_MODES: readonly FollowUpMode[] = ['queue', 'steer']
 
-/** 字体大小相对默认字号的比例范围。上限受固定高度的控件限制：行内按钮与分段控件的高度不随文字变化。 */
-export const FONT_SCALE_RANGE = [0.9, 1.3] as const
+/**
+ * 字体大小相对默认字号的比例范围。只放大文字：图标、间距与各栏的宽度不变，
+ * 比例较大时固定宽度的区域（左栏、输入区的模型名）以省略号截断较长的文字。
+ */
+export const FONT_SCALE_RANGE = [0.9, 2] as const
 
 export interface UiPreferences {
   theme: ThemePref

@@ -143,7 +143,7 @@ describe('界面偏好接口', () => {
     await call('/api/preferences', put({ theme: 'dark' }))
     const before = await readFile(file(), 'utf8')
     events = []
-    for (const body of [{ theme: 'blue' }, { fontScale: 2 }, { followUpMode: 'later' }, { x: 1 }]) {
+    for (const body of [{ theme: 'blue' }, { fontScale: 9 }, { followUpMode: 'later' }, { x: 1 }]) {
       expect((await call('/api/preferences', put(body))).status).toBe(422)
     }
     expect(await readFile(file(), 'utf8')).toBe(before)

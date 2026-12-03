@@ -14,12 +14,20 @@ describe('parseUiPreferences', () => {
     expect(parseUiPreferences(value)).toEqual({ ok: true, value })
   })
 
+  /** 原始失败形状：超过 130% 的比例被拒绝，界面文字无法继续调大。 */
+  test('比例范围的两端与 130% 以上的取值通过', () => {
+    for (const fontScale of [0.9, 1.5, 2]) {
+      const value: UiPreferences = { ...DEFAULT_UI_PREFERENCES, fontScale }
+      expect(parseUiPreferences(value)).toEqual({ ok: true, value })
+    }
+  })
+
   test('未知字段、词表之外的取值、越界或非数值的比例、缺少字段一律拒绝', () => {
     for (const raw of [
       { ...DEFAULT_UI_PREFERENCES, extra: 1 },
       { ...DEFAULT_UI_PREFERENCES, theme: 'blue' },
       { ...DEFAULT_UI_PREFERENCES, fontScale: 0.5 },
-      { ...DEFAULT_UI_PREFERENCES, fontScale: 1.31 },
+      { ...DEFAULT_UI_PREFERENCES, fontScale: 2.01 },
       { ...DEFAULT_UI_PREFERENCES, fontScale: '1' },
       { ...DEFAULT_UI_PREFERENCES, fontScale: Number.NaN },
       { ...DEFAULT_UI_PREFERENCES, followUpMode: 'later' },
