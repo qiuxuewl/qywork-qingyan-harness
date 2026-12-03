@@ -3,6 +3,7 @@
  * （`.side-error`）。两种失败语义必须显示在同一处，因此连同侧栏一起挂载测试。
  * 另覆盖重命名输入框的失焦：失焦即提交，Esc 不提交。原始失败形状：手机键盘的「完成」只使输入框失焦，
  * 失焦即取消时输入的名称被丢弃。
+ * 另覆盖会话行与项目行（`ProjectRow.tsx`）的右键：打开与 `⋯` 相同的菜单。原始失败形状：在行上按右键没有菜单。
  *
  * 原始失败形状：会话已删除、空间未回收，而界面上没有任何提示。服务端分别返回这两件事
  * （`{ ok: true, reclaimError }`），前端也必须分别处理：会话行照常消失，该提示显示在既有的提示区域中，
@@ -25,7 +26,7 @@ import type { ConversationSummary } from '@qywork/core'
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   const { delegateEvents } = await import('solid-js/web')
-  delegateEvents(['click'])
+  delegateEvents(['click', 'contextmenu'])
 })
 
 let dispose: (() => void) | undefined
@@ -187,6 +188,62 @@ describe('删除会话的两种失败语义', () => {
       () => host.textContent ?? '',
     )
     expect(host.querySelector('.side-error')).toBeNull()
+  })
+})
+
+describe('在行上按右键', () => {
+  const rightClick = (el: Element | null) => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    el?.dispatchEvent(event)
+    return event
+  }
+  const items = (host: HTMLElement, menu: string) =>
+    [...host.querySelectorAll(`${menu} [role="menuitem"]`)].map((i) => i.textContent?.trim())
+
+  test('会话行：打开与 ⋯ 相同的菜单，不显示系统菜单', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const event = rightClick(host.querySelector('.conv-open'))
+    await waitFor(
+      () => deleteItem(host) !== undefined,
+      () => '菜单未展开',
+    )
+    expect(event.defaultPrevented).toBe(true)
+    expect(items(host, '.conv-menu')).toEqual(['重命名', '归档', '删除'])
+    expect(host.querySelector('.conv-more')?.getAttribute('aria-expanded')).toBe('true')
+    // 只打开被点击的一行的菜单。
+    expect(host.querySelector('.project-menu')).toBeNull()
+  })
+
+  test('项目行：打开与 ⋯ 相同的菜单', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const event = rightClick(host.querySelector('.project-open'))
+    await waitFor(
+      () => host.querySelector('.project-menu') !== null,
+      () => '菜单未展开',
+    )
+    expect(event.defaultPrevented).toBe(true)
+    expect(host.querySelector('.project-more')?.getAttribute('aria-expanded')).toBe('true')
+    expect(host.querySelector('.conv-menu')).toBeNull()
+  })
+
+  test('重命名期间不打开菜单，保留输入框的系统菜单', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    rightClick(host.querySelector('.conv-open'))
+    await waitFor(
+      () => host.querySelector('.conv-menu') !== null,
+      () => '菜单未展开',
+    )
+    ;[...host.querySelectorAll<HTMLButtonElement>('.conv-menu [role="menuitem"]')]
+      .find((item) => item.textContent?.trim() === '重命名')
+      ?.click()
+    await waitFor(
+      () => host.querySelector('.conv-rename') !== null,
+      () => '输入框未显示',
+    )
+    const event = rightClick(host.querySelector('.conv-rename'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(event.defaultPrevented).toBe(false)
+    expect(host.querySelector('.conv-menu')).toBeNull()
   })
 })
 

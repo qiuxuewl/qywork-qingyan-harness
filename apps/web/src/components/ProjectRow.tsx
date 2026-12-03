@@ -127,7 +127,16 @@ export function ProjectRow(props: {
   const pinned = () => props.workspace.pinnedAt !== undefined
 
   return (
-    <div class="project-head">
+    // biome-ignore lint/a11y/noStaticElementInteractions: 右键是指针设备上的第二个入口，键盘经可聚焦的 `⋯` 按钮打开同一菜单
+    <div
+      class="project-head"
+      // 右键打开与 `⋯` 相同的菜单，卡片仍固定在 `⋯` 按钮上。
+      onContextMenu={(e) => {
+        e.preventDefault()
+        setArmed(null)
+        setMenuOpen(true)
+      }}
+    >
       <button
         class="project-open"
         type="button"

@@ -8,7 +8,7 @@ import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { IconArchive, IconMore, IconPencil, IconTrash } from './Icons.tsx'
 
 /**
- * 一行会话：标题 + 最近修改时间 + `⋯` 菜单（重命名 / 归档 / 删除）。
+ * 一行会话：标题 + 最近修改时间 + `⋯` 菜单（重命名 / 归档 / 删除）。在行上按右键打开同一个菜单。
  *
  * 整行是 button，`⋯` 也是 button，**两个 button 不能嵌套**（浏览器会把内层移出，
  * 点击区域随之错位），因此外层只能是 div。
@@ -90,7 +90,18 @@ export function ConversationRow(props: {
   }
 
   return (
-    <div class="conv-row" classList={{ active: props.active }}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: 右键是指针设备上的第二个入口，键盘经可聚焦的 `⋯` 按钮打开同一菜单
+    <div
+      class="conv-row"
+      classList={{ active: props.active }}
+      // 右键打开与 `⋯` 相同的菜单，卡片仍固定在 `⋯` 按钮上。重命名期间不处理：输入框需要系统菜单中的粘贴。
+      onContextMenu={(e) => {
+        if (renaming()) return
+        e.preventDefault()
+        setArmed(null)
+        setMenuOpen(true)
+      }}
+    >
       <Show
         when={renaming()}
         fallback={
