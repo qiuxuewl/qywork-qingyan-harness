@@ -1,7 +1,7 @@
 /**
  * 记忆与技能接口。
  *
- * 覆盖范围：`api/memory.ts` 全部路由——`/api/memory`、`/api/memory/<key>`、
+ * 覆盖范围：`api/memory.ts` 全部路由——`/api/memory`、`/api/memory/<key>`（GET、PUT、DELETE）、
  * `/api/skills`（GET）、`/api/skills/import`、`/api/skills/<目录名>`（DELETE）。
  * 扫描逻辑本身由 `tools/src/scopes.test.ts` 锁定，此处不重复。
  *
@@ -66,6 +66,65 @@ describe('记忆列表按层分列', () => {
       body.entries.find((e) => e.key === 'style' && e.scope === 'project')?.shadowedBy,
     ).toBeNull()
     expect(body.entries.find((e) => e.key === 'only-global')?.shadowedBy).toBeNull()
+  })
+})
+
+describe('读取与写入单条记忆', () => {
+  const put = (root: string, key: string, scope: string, content: unknown) =>
+    call(root, `/api/memory/${encodeURIComponent(key)}?scope=${scope}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    })
+
+  /** 原始失败形状：设置页只能列出与删除，修改正文必须到层目录中编辑文件。 */
+  test('写入到指定的层，再从该层读取到同一份正文；被项目层覆盖的全局条目同样可读', async () => {
+    const { root, home } = await workspace()
+    expect((await put(root, 'style', 'global', '全局的写法\n第二行'))!.status).toBe(200)
+    expect(await readFile(join(home, 'memory', 'style.md'), 'utf8')).toBe('全局的写法\n第二行\n')
+    expect((await put(root, 'style', 'project', '项目的写法'))!.status).toBe(200)
+    expect(await readFile(join(root, '.agents', 'memory', 'style.md'), 'utf8')).toBe('项目的写法\n')
+
+    const read = async (scope: string) =>
+      (await (await call(root, `/api/memory/style?scope=${scope}`))!.json()) as { content: string }
+    expect((await read('global')).content).toBe('全局的写法\n第二行\n')
+    expect((await read('project')).content).toBe('项目的写法\n')
+  })
+
+  test('覆盖已有条目时返回 replaced；名称按记忆的文件名规则规范化', async () => {
+    const { root } = await workspace()
+    const first = (await (await put(root, 'Build Commands', 'project', '第一版'))!.json()) as {
+      key: string
+      replaced: boolean
+    }
+    expect(first).toMatchObject({ key: 'build-commands', replaced: false })
+    const second = (await (await put(root, 'build-commands', 'project', '第二版'))!.json()) as {
+      replaced: boolean
+    }
+    expect(second.replaced).toBe(true)
+    expect(await readFile(join(root, '.agents', 'memory', 'build-commands.md'), 'utf8')).toBe(
+      '第二版\n',
+    )
+  })
+
+  test('空正文、超过上限的正文、缺少正文与不存在的条目被拒绝，不写入文件', async () => {
+    const { root } = await workspace()
+    expect((await put(root, 'empty', 'project', '  \n'))!.status).toBe(422)
+    expect((await put(root, 'long', 'project', 'x'.repeat(4001)))!.status).toBe(422)
+    expect((await put(root, 'missing', 'project', undefined))!.status).toBe(400)
+    expect((await put(root, 'style', 'builtin', '内容'))!.status).toBe(400)
+    expect((await call(root, '/api/memory/none?scope=project'))!.status).toBe(404)
+    expect(
+      await readFile(join(root, '.agents', 'memory', 'empty.md'), 'utf8').catch(() => null),
+    ).toBeNull()
+    expect(
+      await readFile(join(root, '.agents', 'memory', 'long.md'), 'utf8').catch(() => null),
+    ).toBeNull()
+  })
+
+  test('列表给出单条记忆的字符上限', async () => {
+    const { root } = await workspace()
+    const body = (await (await call(root, '/api/memory'))!.json()) as { maxChars: number }
+    expect(body.maxChars).toBe(4000)
   })
 })
 

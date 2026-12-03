@@ -5,6 +5,7 @@ import {
   IconBrain,
   IconCanvas,
   IconClock,
+  IconFileText,
   IconPackage,
   IconPlug,
   IconSettings,
@@ -63,6 +64,12 @@ const GROUPS: Item[][] = [
       icon: IconShield,
       // 只说明目录：凭证剥离与模式无关，两种模式行为相同（CLAUDE.md E）。
       desc: '「完全访问」模式不限制目录',
+    },
+    {
+      id: 'prompts',
+      label: '提示词',
+      icon: IconFileText,
+      desc: '追加在内置系统提示词之后，对全部项目生效，下一条消息起使用',
     },
     { id: 'memory', label: '记忆', icon: IconBrain, desc: '索引随每轮请求发送，正文按需读取' },
     {

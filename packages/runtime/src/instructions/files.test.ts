@@ -1,0 +1,160 @@
+/**
+ * 用户提示词文件。
+ *
+ * 覆盖范围：`instructions/files.ts` 的读取、写入与段落拼装，以及 `session/turn/drive.ts` 的 `makeLoop`
+ * 把该段落写入系统提示词的位置。接口一侧由 `server/src/api/instructions.test.ts` 覆盖。
+ */
+
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { lookupModel } from '@qywork/ai'
+import { ContentStore, Store } from '@qywork/store'
+import type { QyConfig } from '../config.ts'
+import { buildSystemPrompt } from '../prompt.ts'
+import * as drive from '../session/turn/drive.ts'
+import type { SessionState } from '../session/types.ts'
+import { Session } from '../session.ts'
+import {
+  INSTRUCTION_MAX_CHARS,
+  instructionsPrompt,
+  readInstructions,
+  writeInstruction,
+} from './files.ts'
+
+const dirs: string[] = []
+const homeBefore = process.env.QYWORK_HOME
+
+afterEach(async () => {
+  if (homeBefore === undefined) delete process.env.QYWORK_HOME
+  else process.env.QYWORK_HOME = homeBefore
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true })
+})
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+async function home(): Promise<string> {
+  const dir = await tempDir('qywork-instr-home-')
+  process.env.QYWORK_HOME = dir
+  return dir
+}
+
+describe('读取与写入', () => {
+  test('文件不存在时正文为空串；写入后读取到同一份正文', async () => {
+    const dir = await home()
+    expect(readInstructions()).toEqual({ 'SOUL.md': '', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': '' })
+    expect(writeInstruction('AGENTS.md', '修改前先读取文件\n')).toEqual({ ok: true })
+    expect(await readFile(join(dir, 'AGENTS.md'), 'utf8')).toBe('修改前先读取文件\n')
+    expect(readInstructions()['AGENTS.md']).toBe('修改前先读取文件\n')
+  })
+
+  test('超过字符上限时不写入，原文件不变', async () => {
+    const dir = await home()
+    await writeFile(join(dir, 'SOUL.md'), '原有内容', 'utf8')
+    const result = writeInstruction('SOUL.md', 'x'.repeat(INSTRUCTION_MAX_CHARS + 1))
+    expect(result.ok).toBe(false)
+    expect(await readFile(join(dir, 'SOUL.md'), 'utf8')).toBe('原有内容')
+  })
+})
+
+describe('写入系统提示词的段落', () => {
+  test('全部为空或只有空白时为空串', () => {
+    expect(instructionsPrompt({ 'SOUL.md': '', 'AGENTS.md': ' \n', 'SYSTEM_PROMPT.md': '' })).toBe(
+      '',
+    )
+  })
+
+  test('只列出有正文的文件，按固定顺序，各自放在带文件名的标签中', () => {
+    const text = instructionsPrompt({
+      'SOUL.md': '',
+      'AGENTS.md': '# 守则\n\n修改前先读取文件\n',
+      'SYSTEM_PROMPT.md': '回复使用中文',
+    })
+    expect(text).toContain(
+      '<instructions file="AGENTS.md">\n# 守则\n\n修改前先读取文件\n</instructions>\n\n' +
+        '<instructions file="SYSTEM_PROMPT.md">\n回复使用中文\n</instructions>',
+    )
+    expect(text).not.toContain('SOUL.md')
+  })
+})
+
+const config: QyConfig = {
+  active: { provider: 'p', model: 'deepseek-flash' },
+  providers: {
+    p: {
+      kind: 'openai_chat_completions',
+      apiKey: 'sk-x',
+      baseUrl: 'https://relay.example/v1',
+      models: { 'deepseek-flash': {} },
+    },
+  },
+}
+
+/** 按 `makeLoop` 的真实入参取得一次会话的系统提示词与内置部分。 */
+async function systemPrompt(extraSystem?: string): Promise<{ prompt: string; builtin: string }> {
+  const store = new Store({ path: ':memory:' })
+  const session = new Session({
+    content: new ContentStore(':memory:'),
+    store,
+    config,
+    workspaceRoot: await tempDir('qywork-instr-ws-'),
+    signal: new AbortController().signal,
+    ...(extraSystem ? { extraSystem } : {}),
+  })
+  const state = (session as unknown as { state: SessionState }).state
+  const loop = (
+    drive as unknown as {
+      makeLoop(st: SessionState, m: string, adapter: unknown): { deps: { systemPrompt: string } }
+    }
+  ).makeLoop(state, 'deepseek-flash', {
+    spec: lookupModel('deepseek-flash', 'openai_chat_completions'),
+  })
+  const tools = state.registry.list()
+  const builtin = buildSystemPrompt(
+    new Set(tools.map((s) => s.name)),
+    undefined,
+    new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
+  )
+  store.close()
+  return { prompt: loop.deps.systemPrompt, builtin }
+}
+
+describe('会话的系统提示词', () => {
+  /** 原始失败形状：全局数据目录中写有提示词文件，模型收到的系统提示词中没有其正文。 */
+  test('文件的正文排在内置部分之后、角色之前', async () => {
+    await home()
+    writeInstruction('SOUL.md', '回答保持简短')
+    writeInstruction('SYSTEM_PROMPT.md', '回复使用中文')
+    const { prompt, builtin } = await systemPrompt('你只做代码审查')
+    expect(prompt.startsWith(`${builtin}\n\n## 用户提示词\n\n`)).toBe(true)
+    const soul = prompt.indexOf('<instructions file="SOUL.md">\n回答保持简短\n</instructions>')
+    const system = prompt.indexOf(
+      '<instructions file="SYSTEM_PROMPT.md">\n回复使用中文\n</instructions>',
+    )
+    const role = prompt.indexOf('## 角色\n\n你只做代码审查')
+    expect(soul).toBeGreaterThan(builtin.length)
+    expect(system).toBeGreaterThan(soul)
+    expect(role).toBeGreaterThan(system)
+  })
+
+  test('没有这些文件时与内置部分逐字节相同，提示缓存的前缀不变', async () => {
+    await home()
+    const { prompt, builtin } = await systemPrompt()
+    expect(prompt).toBe(builtin)
+  })
+
+  test('修改文件后，下一轮装配的系统提示词使用新的正文', async () => {
+    await home()
+    writeInstruction('AGENTS.md', '第一版')
+    expect((await systemPrompt()).prompt).toContain('第一版')
+    writeInstruction('AGENTS.md', '第二版')
+    const { prompt } = await systemPrompt()
+    expect(prompt).toContain('第二版')
+    expect(prompt).not.toContain('第一版')
+  })
+})

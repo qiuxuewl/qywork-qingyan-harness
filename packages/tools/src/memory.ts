@@ -194,30 +194,9 @@ export const writeMemoryTool: ToolSpec = {
   resourceKeys: (a) => [`memory:${String(a.key ?? '*')}`],
 
   async fn(args, ctx) {
-    const key = requireKey(args)
-    if (!key) return { status: 'failure', message: 'key 为空或全部为非法字符' }
-    const content = String(args.content ?? '').trim()
-    if (!content) return { status: 'failure', message: 'content 为空' }
-    if (content.length > MAX_ENTRY_CHARS) {
-      return {
-        status: 'failure',
-        message: `单条记忆最多 ${MAX_ENTRY_CHARS} 字符，当前 ${content.length}；内容过长，应写成文档`,
-      }
-    }
-
-    const scope = writableScope(args.scope)
-    if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
-
-    const dir = scopeDir(scopeRoots(ctx.workspaceRoot), scope, MEMORY_SUBDIR)
-    if (dir === null) return { status: 'failure', message: '该层不可写' }
-    const existing = await listEntries(dir, scope)
-    if (existing.length >= MAX_ENTRIES && !existing.some((e) => e.key === key)) {
-      return { status: 'failure', message: `记忆已达 ${MAX_ENTRIES} 条上限，先删除不再需要的记忆` }
-    }
-    const file = await memoryFile(ctx.workspaceRoot, scope, key)
-    await mkdir(dir, { recursive: true })
-    await writeFile(file, `${content}\n`, 'utf8')
-    const replaced = existing.some((e) => e.key === key)
+    const saved = await saveMemory(ctx.workspaceRoot, args.key, args.content, args.scope)
+    if (!saved.ok) return { status: 'failure', message: saved.message }
+    const { key, scope, path: file, replaced, content } = saved
     return {
       status: 'success',
       message: `已写入${scope === 'global' ? '全局' : '项目'}记忆 ${key}`,
@@ -232,6 +211,55 @@ export const writeMemoryTool: ToolSpec = {
       ],
     }
   },
+}
+
+export type MemorySaveResult =
+  | {
+      ok: true
+      key: string
+      scope: WritableScope
+      path: string
+      replaced: boolean
+      /** 写入的正文，已去除首尾空白。 */
+      content: string
+    }
+  | { ok: false; message: string }
+
+/**
+ * 写入或覆盖一条记忆。`write_memory` 与设置接口（`server/api/memory.ts`）共用：两处写入同一批文件，
+ * 文件名规则、字符上限与条数上限只在此处判定。参数未经校验，按工具参数的取值规则解释。
+ */
+export async function saveMemory(
+  workspaceRoot: string,
+  rawKey: unknown,
+  rawContent: unknown,
+  rawScope: unknown,
+): Promise<MemorySaveResult> {
+  const key = safeName(String(rawKey ?? ''))
+  if (!key) return { ok: false, message: 'key 为空或全部为非法字符' }
+  const content = String(rawContent ?? '').trim()
+  if (!content) return { ok: false, message: 'content 为空' }
+  if (content.length > MAX_ENTRY_CHARS) {
+    return {
+      ok: false,
+      message: `单条记忆最多 ${MAX_ENTRY_CHARS} 字符，当前 ${content.length}；内容过长，应写成文档`,
+    }
+  }
+
+  const scope = writableScope(rawScope)
+  if (!scope) return { ok: false, message: 'scope 只能是 project 或 global' }
+
+  const dir = scopeDir(scopeRoots(workspaceRoot), scope, MEMORY_SUBDIR)
+  if (dir === null) return { ok: false, message: '该层不可写' }
+  const existing = await listEntries(dir, scope)
+  const replaced = existing.some((e) => e.key === key)
+  if (existing.length >= MAX_ENTRIES && !replaced) {
+    return { ok: false, message: `记忆已达 ${MAX_ENTRIES} 条上限，先删除不再需要的记忆` }
+  }
+  const file = await memoryFile(workspaceRoot, scope, key)
+  await mkdir(dir, { recursive: true })
+  await writeFile(file, `${content}\n`, 'utf8')
+  return { ok: true, key, scope, path: file, replaced, content }
 }
 
 export const deleteMemoryTool: ToolSpec = {

@@ -1,18 +1,12 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
-import {
-  askInChat,
-  deleteMemory,
-  extensionsRevision,
-  loadMemory,
-  type Scope,
-} from '../../lib/store/index.ts'
+import { deleteMemory, extensionsRevision, loadMemory, type Scope } from '../../lib/store/index.ts'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
+import { MemoryEditor } from './MemoryEditor.tsx'
 import { EmptyBox, EntryCard, Section } from './Page.tsx'
 import { ScopeTabs, ShadowTag } from './Scope.tsx'
-import { newMemoryPrompt } from './ScopePrompts.ts'
 
 /**
  * 记忆。
@@ -24,8 +18,8 @@ import { newMemoryPrompt } from './ScopePrompts.ts'
  * 不列出时，无法查明全局修改未生效的原因；不附加标记时，界面等于声明
  * 一条未生效的内容正在生效。
  *
- * 可以新建、删除，但不能在本页修改正文。记忆是目录中的文件：修改时直接编辑该文件，或在会话中由模型修改。
- * 页头显示该层的目录，卡片显示键名，两者拼接即为文件路径。
+ * 可以新建、修改正文与删除。点击条目打开编辑区（`MemoryEditor`），「新增」打开空白的编辑区；
+ * 编辑区打开期间不显示列表，新建的条目写入当前查看的层。页头显示该层的目录，卡片显示键名，两者拼接即为文件路径。
  */
 export default function MemorySettings() {
   // 会话中的记忆工具写入后 `extensionsRevision` 递增，本页随之重新读取。
@@ -33,6 +27,8 @@ export default function MemorySettings() {
   suspendUntil(() => !mem.loading)
   /** 当前查看的层级。新建的条目也写入该层，因为用户正在查看它。 */
   const [scope, setScope] = sessionSignal<Scope>('qywork.settings.memory.scope', 'project')
+  /** 编辑区的对象：`entry` 为键名时修改该条，为 `null` 时新建；整体为 `null` 时显示列表。 */
+  const [editing, setEditing] = createSignal<{ entry: string | null } | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 
@@ -55,7 +51,7 @@ export default function MemorySettings() {
    * 一处，而列表为空时界面显示的是空状态框中的定义。
    */
   const Actions = () => (
-    <button class="btn-ghost sm" type="button" onClick={() => askInChat(newMemoryPrompt(scope()))}>
+    <button class="btn-ghost sm" type="button" onClick={() => setEditing({ entry: null })}>
       新增
     </button>
   )
@@ -73,47 +69,71 @@ export default function MemorySettings() {
             value={scope()}
             onChange={(s) => {
               setScope(s)
+              setEditing(null)
               setError(null)
             }}
             dirs={m().dirs}
-            actions={<Actions />}
+            actions={
+              <Show when={!editing()}>
+                <Actions />
+              </Show>
+            }
           />
 
-          <Section>
-            <Show
-              when={rows().length > 0}
-              fallback={<EmptyBox label="该层没有记忆" actions={<Actions />} />}
-            >
-              <div class="entry-list">
-                <For each={rows()}>
-                  {(e) => (
-                    <EntryCard
-                      name={e.key}
-                      desc={e.preview}
-                      badge={<Show when={e.shadowedBy}>{(by) => <ShadowTag by={by()} />}</Show>}
-                      actions={
-                        <button
-                          class="icon-btn"
-                          type="button"
-                          aria-label={`删除记忆 ${e.key}`}
-                          data-tip="删除"
-                          disabled={busy()}
-                          onClick={() =>
-                            void run(async () => {
-                              await deleteMemory(e.key, e.scope)
-                              await refetch()
-                            })
+          <Show
+            when={editing()}
+            keyed
+            fallback={
+              <Section>
+                <Show
+                  when={rows().length > 0}
+                  fallback={<EmptyBox label="该层没有记忆" actions={<Actions />} />}
+                >
+                  <div class="entry-list">
+                    <For each={rows()}>
+                      {(e) => (
+                        <EntryCard
+                          name={e.key}
+                          desc={e.preview}
+                          badge={<Show when={e.shadowedBy}>{(by) => <ShadowTag by={by()} />}</Show>}
+                          onOpen={() => setEditing({ entry: e.key })}
+                          actions={
+                            <button
+                              class="icon-btn"
+                              type="button"
+                              aria-label={`删除记忆 ${e.key}`}
+                              data-tip="删除"
+                              disabled={busy()}
+                              onClick={() =>
+                                void run(async () => {
+                                  await deleteMemory(e.key, e.scope)
+                                  await refetch()
+                                })
+                              }
+                            >
+                              <IconTrash size={13} />
+                            </button>
                           }
-                        >
-                          <IconTrash size={13} />
-                        </button>
-                      }
-                    />
-                  )}
-                </For>
-              </div>
-            </Show>
-          </Section>
+                        />
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Section>
+            }
+          >
+            {(target) => (
+              <MemoryEditor
+                scope={scope()}
+                entry={target.entry}
+                maxChars={m().maxChars}
+                onClose={(saved) => {
+                  setEditing(null)
+                  if (saved) void refetch()
+                }}
+              />
+            )}
+          </Show>
 
           <Show when={error()}>{(msg) => <p class="settings-notices bad">{msg()}</p>}</Show>
         </>

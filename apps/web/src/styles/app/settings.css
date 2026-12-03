@@ -585,6 +585,85 @@ textarea.code-area::placeholder {
   color: var(--text-tertiary);
 }
 
+/* ── 文本编辑区（提示词文件、记忆正文，`DocEditor`）──
+ *
+ * 输入框高度固定，正文超出时在框内滚动：随正文增高时，下方保存按钮的位置随之移动（B9）。
+ * 正文是 markdown 段落，自动换行，使用正文字体与正文字号；选择器带元素名的理由同上方的 `textarea.code-area`。 */
+.doc-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+textarea.doc-area {
+  width: 100%;
+  height: 500px;
+  padding: var(--s-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background-color: var(--bg-sunken);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: 1.7;
+  resize: none;
+}
+textarea.doc-area:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+/* 字符数在左，保存结果的错误信息居中截断，按钮靠行尾。最小高度取按钮的高度：错误信息出现与消失时该行高度不变。 */
+.doc-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 28px;
+}
+.doc-count {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.doc-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+}
+.doc-count.bad,
+.doc-error {
+  color: var(--danger);
+}
+.doc-actions {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+/* 记忆的编辑区：名称在上，正文在下。新建时名称是输入框，宽度按键名的长度上限取值，不铺满整行。 */
+.memory-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+input.memory-edit-name {
+  width: 340px;
+  max-width: 100%;
+  padding: 6px var(--s-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xs);
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+}
+input.memory-edit-name:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}
+
 /* ── 接口横向切换 ──
  *
  * 接口是**上下文而不是内容**：选中的接口决定下方全部字段的归属。因此使用一排标签，
@@ -1142,6 +1221,9 @@ textarea.code-area::placeholder {
 }
 .page-title {
   margin: 0;
+  /* 标题不收缩、不换行：同一行的说明较长时由说明截断。字体比例较大时，可收缩的标题会被说明挤成两行。 */
+  flex: none;
+  white-space: nowrap;
   font-size: var(--fs-xl);
   font-weight: 600;
   letter-spacing: -0.01em;

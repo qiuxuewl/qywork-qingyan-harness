@@ -15,6 +15,7 @@ const ModulesSettings = lazy(() =>
 )
 const UsageSettings = lazy(() => import('./UsageSettings.tsx'))
 const AgentsSettings = lazy(() => import('./AgentsSettings.tsx'))
+const PromptsSettings = lazy(() => import('./PromptsSettings.tsx'))
 const MemorySettings = lazy(() => import('./MemorySettings.tsx'))
 const SkillsSettings = lazy(() => import('./SkillsSettings.tsx'))
 const McpSettings = lazy(() => import('./McpSettings.tsx'))
@@ -107,6 +108,9 @@ export function SettingsDialog() {
                       </Match>
                       <Match when={page === 'team'}>
                         <AgentsSettings />
+                      </Match>
+                      <Match when={page === 'prompts'}>
+                        <PromptsSettings />
                       </Match>
                       <Match when={page === 'memory'}>
                         <MemorySettings />

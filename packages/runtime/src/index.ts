@@ -91,6 +91,16 @@ export {
   releaseExtensions,
   toolNamePrefix,
 } from './extensions.ts'
+// 用户编写的提示词文件：server 的设置接口与会话的系统提示词共用同一份读取实现
+export {
+  INSTRUCTION_FILES,
+  INSTRUCTION_MAX_CHARS,
+  type InstructionFile,
+  instructionsDir,
+  isInstructionFile,
+  readInstructions,
+  writeInstruction,
+} from './instructions/files.ts'
 // 日志文件 sink：`qy serve` 启动时安装，此后各包的 `log.*` 写入 `<configDir>/logs/`
 export { type FileLogSink, fileLogSink, LOG_FILE } from './log-file.ts'
 // MCP 配置：server 的导入接口与会话里的模型工具共用同一份写入实现

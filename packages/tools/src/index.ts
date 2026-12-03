@@ -119,6 +119,8 @@ export {
   MEMORY_DIR,
   MEMORY_SUBDIR,
   type MemoryEntry,
+  readFromScope,
+  saveMemory,
 } from './memory.ts'
 // 网络访问：供 runtime/capabilities.ts 实现插件的 host.net.fetch
 export { safeFetch } from './net-safety.ts'

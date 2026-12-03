@@ -7,6 +7,7 @@ import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, type ModelRef, resolveModel } from '../../config.ts'
+import { instructionsPrompt, readInstructions } from '../../instructions/files.ts'
 import { buildSystemPrompt } from '../../prompt.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
@@ -153,14 +154,17 @@ export function makeLoop(
     outputLimitNote && maxOutputTokens ? maxOutputTokens : undefined,
     new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
   )
+  // 用户提示词排在内置三层之后、角色之前：内置前缀逐字节不变，角色仍是最后一段。
+  const custom = instructionsPrompt(readInstructions())
+  const prefix = custom ? `${base}\n\n${custom}` : base
   const providerName = resolveModel(session.opts.config, target)?.provider
   return new AgentLoop({
     adapter,
     ...(providerName ? { providerName } : {}),
     registry: session.registry,
     systemPrompt: session.opts.extraSystem
-      ? `${base}\n\n## 角色\n\n${session.opts.extraSystem}`
-      : base,
+      ? `${prefix}\n\n## 角色\n\n${session.opts.extraSystem}`
+      : prefix,
     ...(session.opts.followUps
       ? {
           followUps: async () => {

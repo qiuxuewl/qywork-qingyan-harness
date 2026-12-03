@@ -787,13 +787,60 @@ export interface MemoryEntry {
    */
   shadowedBy: Scope | null
 }
-export function loadMemory(): Promise<{ dirs: ScopeDir[]; entries: MemoryEntry[] }> {
-  return client.api<{ dirs: ScopeDir[]; entries: MemoryEntry[] }>('/api/memory')
+export interface MemoryList {
+  dirs: ScopeDir[]
+  /** 单条记忆的字符上限，由服务端下发：判定在写入时由服务端完成，界面只据此显示字符数。 */
+  maxChars: number
+  entries: MemoryEntry[]
+}
+export function loadMemory(): Promise<MemoryList> {
+  return client.api<MemoryList>('/api/memory')
 }
 export function deleteMemory(key: string, scope: Scope): Promise<{ ok: boolean }> {
   return scheduleWrite(`/api/memory/${encodeURIComponent(key)}?scope=${scope}`, {
     method: 'DELETE',
   })
+}
+/** 从指定的层读取一条记忆的正文，不按优先级查找：被覆盖的条目同样可以打开。 */
+export function loadMemoryEntry(key: string, scope: Scope): Promise<{ content: string }> {
+  return client.api<{ content: string }>(`/api/memory/${encodeURIComponent(key)}?scope=${scope}`)
+}
+/** 写入或覆盖一条记忆。返回服务端规范化后的键名。 */
+export async function saveMemoryEntry(
+  key: string,
+  scope: Scope,
+  content: string,
+): Promise<{ key: string }> {
+  try {
+    return await client.api<{ key: string }>(
+      `/api/memory/${encodeURIComponent(key)}?scope=${scope}`,
+      { method: 'PUT', body: JSON.stringify({ content }) },
+    )
+  } catch (e) {
+    throw new Error(explainApiError(e, '保存失败'))
+  }
+}
+
+// ───────────────────────── 提示词 ─────────────────────────
+
+/** 用户编写的提示词文件：位于全局数据目录，正文追加在内置系统提示词之后。清单与顺序由服务端决定。 */
+export interface InstructionsPayload {
+  dir: string
+  maxChars: number
+  files: { name: string; content: string }[]
+}
+export function loadInstructions(): Promise<InstructionsPayload> {
+  return client.api<InstructionsPayload>('/api/instructions')
+}
+export async function saveInstruction(name: string, content: string): Promise<{ ok: boolean }> {
+  try {
+    return await client.api<{ ok: boolean }>(`/api/instructions/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    })
+  } catch (e) {
+    throw new Error(explainApiError(e, '保存失败'))
+  }
 }
 
 export interface SkillMeta {

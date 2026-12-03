@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { newMcpPrompt, newMemoryPrompt, newSkillPrompt } from './ScopePrompts.ts'
+import { newMcpPrompt, newSkillPrompt } from './ScopePrompts.ts'
 
 describe('设置页将当前作用域传给模型', () => {
   test.each([
-    ['记忆', newMemoryPrompt, 'write_memory', 'move_memory'],
     ['技能', newSkillPrompt, 'write_skill', 'move_skill'],
     ['MCP', newMcpPrompt, 'write_mcp_server', 'move_mcp_server'],
   ] as const)(

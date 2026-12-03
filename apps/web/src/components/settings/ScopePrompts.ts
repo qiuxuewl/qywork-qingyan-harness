@@ -4,15 +4,6 @@ function selected(scope: Scope): string {
   return scope === 'global' ? '全局层（global）' : '项目层（project）'
 }
 
-export function newMemoryPrompt(scope: Scope): string {
-  return (
-    `当前设置页选择的是${selected(scope)}。为该作用域添加一条记忆。` +
-    '先说明记忆在 QyWork 中的工作方式、分为哪几层、写入哪个目录；然后询问用户要记录的内容。' +
-    `最终写入必须调用 write_memory 并明确传入 scope=${scope}。` +
-    '若用户要迁移已有记忆，必须调用 move_memory 完成迁移，迁移成功后不能在两个作用域中同时保留。'
-  )
-}
-
 export function newSkillPrompt(scope: Scope): string {
   return (
     `当前设置页选择的是${selected(scope)}。为该作用域创建一个技能。` +

@@ -10,8 +10,8 @@
  * 与工具使用同一组函数。另写一份供界面使用的扫描必然与工具的实现产生差异，
  * 表现为界面上有某条记忆而模型报告没有。
  *
- * **记忆：可列出、可删除，不在网页上修改正文。** 记忆是层目录中的文件，修改时直接编辑文件，
- * 或在会话中让模型修改；此处没有读取与写入单条记忆的接口。
+ * **记忆：可列出、可读取正文、可写入、可删除。** 写入调用 `@qywork/tools` 的 `saveMemory`，与 `write_memory`
+ * 是同一份实现：文件名规则、字符上限与条数上限不在此处另行判定。
  *
  * **技能：可列出、可导入、可删除，不在网页上编辑正文。** 技能目录中可以包含脚本与附件，
  * 在网页上编辑一个目录需要完整的文件管理器，这属于编辑器的职责。列表返回目录的绝对路径，
@@ -26,11 +26,14 @@ import { join } from 'node:path'
 import {
   importSkills,
   listAllScopedEntries,
+  MAX_ENTRY_CHARS,
   MEMORY_DIR,
   MEMORY_SUBDIR,
+  readFromScope,
   resolveInWorkspace,
   type Scope,
   SKILLS_SUBDIR,
+  saveMemory,
   scanAllSkills,
   scopeDir,
   scopePaths,
@@ -84,6 +87,8 @@ export const handleMemoryApi: ApiHandler = async (url, req, d) => {
     return json({
       // 每一层的目录均返回，无论是否有内容：告知应在何处添加比告知此处为空更有价值。
       dirs: scopePaths(roots, MEMORY_SUBDIR),
+      // 单条记忆的字符上限：编辑框据此显示余量，判定仍在写入时由 `saveMemory` 完成。
+      maxChars: MAX_ENTRY_CHARS,
       // 返回全部层的全部条目，包括被覆盖的条目：设置页按层分列，去重后被项目层
       // 覆盖的全局记忆会从界面上消失，而用户正需要在全局一栏中找到它，
       // 并了解它不生效的原因。生效与否由 `shadowedBy === null` 判定。
@@ -101,8 +106,28 @@ export const handleMemoryApi: ApiHandler = async (url, req, d) => {
 
     const scope = writableScope(url.searchParams.get('scope'))
     if (!scope) {
-      return json({ error: 'bad request', message: '只能删除项目层或全局层的条目' }, 400)
+      return json({ error: 'bad request', message: '只能读写项目层或全局层的条目' }, 400)
     }
+
+    if (req.method === 'GET') {
+      // 从指定的层读取，不按优先级查找：设置页按层分列，被项目层覆盖的全局记忆同样可以打开。
+      const found = await readFromScope(scopeRoots(d.workspaceRoot), scope, key)
+      return found
+        ? json({ key, scope, content: found.content })
+        : json({ error: 'not found', message: '记忆条目不存在' }, 404)
+    }
+
+    if (req.method === 'PUT') {
+      const body = (await req.json().catch(() => null)) as { content?: unknown } | null
+      if (typeof body?.content !== 'string') {
+        return json({ error: 'bad request', message: '请求体缺少 content 字段' }, 400)
+      }
+      const saved = await saveMemory(d.workspaceRoot, key, body.content, scope)
+      return saved.ok
+        ? json({ ok: true, key: saved.key, scope: saved.scope, replaced: saved.replaced })
+        : json({ error: 'invalid', message: saved.message }, 422)
+    }
+
     // 项目层额外经过一次工作区边界检查：安全化规则将来可能放宽，边界检查不随之放宽。
     // 全局层不在工作区内，依靠 `safeKey` 已清除全部分隔符与 `..`。
     const file =

@@ -22,6 +22,7 @@ import { handleConversationsApi } from './conversations.ts'
 import { handleFontsApi } from './fonts.ts'
 import { handleGitApi } from './git.ts'
 import { handleHostApi } from './host.ts'
+import { handleInstructionsApi } from './instructions.ts'
 import { handleMcpApi } from './mcp.ts'
 import { handleMemoryApi } from './memory.ts'
 import { handlePairingApi } from './pairing.ts'
@@ -73,6 +74,7 @@ const HANDLERS: ApiHandler[] = [
   handlePullApi,
   handleSchedulesApi,
   handleMemoryApi,
+  handleInstructionsApi,
   handleMcpApi,
   handleHostApi,
   handleAttachmentsApi,

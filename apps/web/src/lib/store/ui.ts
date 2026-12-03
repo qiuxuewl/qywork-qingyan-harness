@@ -930,6 +930,7 @@ export type SettingsPage =
   | 'usage'
   | 'modules'
   | 'access'
+  | 'prompts'
   | 'memory'
   | 'skills'
   | 'team'
