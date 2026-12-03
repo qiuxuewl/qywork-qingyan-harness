@@ -119,7 +119,9 @@ describe('URL 校验', () => {
   })
 
   test('无法解析的域名默认拒绝，不交给 fetch 尝试连接', async () => {
-    const v = await checkUrl('http://这个域名一定不存在.invalid/')
+    // 标签超过 63 个字符的主机名无法写成 DNS 查询，解析在本地失败。不要改用「不存在的域名」：
+    // 有的解析服务器对任意域名都返回地址，用例的结果随所在网络变化。
+    const v = await checkUrl(`http://${'a'.repeat(64)}.invalid/`)
     expect(v.allowed).toBe(false)
     expect(v.reason).toBe('dns_failed')
   })
