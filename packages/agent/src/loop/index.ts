@@ -137,7 +137,13 @@ export class AgentLoop {
         await this.deps.beforeRequest?.()
 
         // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
-        const req = this.buildRequest(run)
+        let req = this.buildRequest(run)
+        // 到达重申间隔时把正文追加到 transcript 末尾，再按追加后的 transcript 重新装配。
+        // 此处是请求的边界，transcript 末尾是用户消息或一批完整的工具结果，可以追加一条用户消息。
+        if (this.deps.reminder && run.reminderDue(run.occupancyOf(req))) {
+          run.notify(this.deps.reminder.text)
+          req = this.buildRequest(run)
+        }
         const turn = new TurnState(run, req, breakdownOf(req, run.density))
         run.rebaseAnchor(turn.req, turn.breakdown)
 

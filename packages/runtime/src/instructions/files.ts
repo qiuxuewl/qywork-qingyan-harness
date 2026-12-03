@@ -62,14 +62,35 @@ export function writeInstruction(
 }
 
 /**
- * 追加到系统提示词的段落；全部文件都没有正文时为空串。
- * 每份正文放在带文件名的标签中：正文是用户编写的 markdown，可能自带各级标题，用标题分隔时无法区分分隔用的标题与正文的标题。
+ * 重申的间隔（token）：上下文占用每跨过它的一个整数倍，正文在上下文末尾重申一次（`instructionsReminder`）。
+ * 重申的正文留在历史中，间隔越小占用越多：三份文件共约五千 token 时，该间隔下重申约占新增内容的八分之一。
  */
-export function instructionsPrompt(texts: Record<InstructionFile, string>): string {
-  const blocks = INSTRUCTION_FILES.flatMap((file) => {
+export const INSTRUCTION_REMINDER_TOKENS = 40_000
+
+/** 各文件的正文块；没有正文的文件不出现。每份正文放在带文件名的标签中：正文是用户编写的 markdown，可能自带各级标题，用标题分隔时无法区分分隔用的标题与正文的标题。 */
+function instructionBlocks(texts: Record<InstructionFile, string>): string[] {
+  return INSTRUCTION_FILES.flatMap((file) => {
     const body = texts[file].trim()
     return body ? [`<instructions file="${file}">\n${body}\n</instructions>`] : []
   })
+}
+
+/** 追加到系统提示词的段落；全部文件都没有正文时为空串。 */
+export function instructionsPrompt(texts: Record<InstructionFile, string>): string {
+  const blocks = instructionBlocks(texts)
   if (!blocks.length) return ''
   return `## 用户提示词\n\n以下内容由用户在设置中编写。与上文不一致时，以这里的内容为准。\n\n${blocks.join('\n\n')}`
+}
+
+/**
+ * 在上下文末尾重申的正文；全部文件都没有正文时为空串。
+ *
+ * 系统提示词位于上下文开头，只出现一次。上下文较长时模型对其中内容的遵循程度下降，因此按
+ * `INSTRUCTION_REMINDER_TOKENS` 的间隔把同一份正文作为执行事实追加到末尾（`agent` 的 `LoopDeps.reminder`）。
+ * 正文与系统提示词中的一节相同，不另写摘要：摘要是第二份内容，与原文不一致时模型无从判断以哪一份为准。
+ */
+export function instructionsReminder(texts: Record<InstructionFile, string>): string {
+  const blocks = instructionBlocks(texts)
+  if (!blocks.length) return ''
+  return `重申用户提示词，内容与系统提示词中的「用户提示词」一节相同。此后的工作继续按以下内容执行：\n\n${blocks.join('\n\n')}`
 }

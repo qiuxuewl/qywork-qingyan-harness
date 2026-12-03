@@ -7,7 +7,12 @@ import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, type ModelRef, resolveModel } from '../../config.ts'
-import { instructionsPrompt, readInstructions } from '../../instructions/files.ts'
+import {
+  INSTRUCTION_REMINDER_TOKENS,
+  instructionsPrompt,
+  instructionsReminder,
+  readInstructions,
+} from '../../instructions/files.ts'
 import { buildSystemPrompt } from '../../prompt.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
@@ -155,8 +160,10 @@ export function makeLoop(
     new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
   )
   // 用户提示词排在内置三层之后、角色之前：内置前缀逐字节不变，角色仍是最后一段。
-  const custom = instructionsPrompt(readInstructions())
+  const instructions = readInstructions()
+  const custom = instructionsPrompt(instructions)
   const prefix = custom ? `${base}\n\n${custom}` : base
+  const reminder = instructionsReminder(instructions)
   const providerName = resolveModel(session.opts.config, target)?.provider
   return new AgentLoop({
     adapter,
@@ -165,6 +172,8 @@ export function makeLoop(
     systemPrompt: session.opts.extraSystem
       ? `${prefix}\n\n## 角色\n\n${session.opts.extraSystem}`
       : prefix,
+    // 用户提示词随上下文增长在末尾重申；没有正文时不提供。
+    ...(reminder ? { reminder: { text: reminder, everyTokens: INSTRUCTION_REMINDER_TOKENS } } : {}),
     ...(session.opts.followUps
       ? {
           followUps: async () => {

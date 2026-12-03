@@ -209,6 +209,28 @@ export class RunState {
         }
       : null
     this.ctx = deps.makeToolContext(input.runId, (e) => this.emitQueue.push(e))
+    this.reminderEvery = deps.reminder?.everyTokens ?? 0
+    // 以上一轮结束时的占用为起点：会话由许多较短的轮次组成时，占用同样会跨过间隔的整数倍。
+    this.reminderMark = this.reminderEvery
+      ? Math.floor((input.anchor?.tokens ?? 0) / this.reminderEvery)
+      : 0
+  }
+
+  /** 重申的间隔（token），0 表示不重申。 */
+  private readonly reminderEvery: number
+  /** 最近一次查看时占用所在的区间：占用除以间隔的整数部分。 */
+  private reminderMark: number
+
+  /**
+   * 占用自上次查看以来是否跨过了重申间隔的整数倍，并记录当前所在的区间。
+   * 压缩后占用下降，区间随之下调，占用再次增长到下一个整数倍时才返回 true。
+   */
+  reminderDue(occupancy: number): boolean {
+    if (!this.reminderEvery) return false
+    const mark = Math.floor(occupancy / this.reminderEvery)
+    const due = mark > this.reminderMark
+    this.reminderMark = mark
+    return due
   }
 
   nextSeq(): number {

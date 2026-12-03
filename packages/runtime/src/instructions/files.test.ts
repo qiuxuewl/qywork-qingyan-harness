@@ -18,7 +18,9 @@ import type { SessionState } from '../session/types.ts'
 import { Session } from '../session.ts'
 import {
   INSTRUCTION_MAX_CHARS,
+  INSTRUCTION_REMINDER_TOKENS,
   instructionsPrompt,
+  instructionsReminder,
   readInstructions,
   writeInstruction,
 } from './files.ts'
@@ -81,6 +83,19 @@ describe('写入系统提示词的段落', () => {
     )
     expect(text).not.toContain('SOUL.md')
   })
+
+  test('重申的正文与系统提示词中的正文块相同；全部为空时不重申', () => {
+    const texts = { 'SOUL.md': '回答保持简短', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': '回复使用中文' }
+    const blocks =
+      '<instructions file="SOUL.md">\n回答保持简短\n</instructions>\n\n' +
+      '<instructions file="SYSTEM_PROMPT.md">\n回复使用中文\n</instructions>'
+    expect(instructionsPrompt(texts).endsWith(blocks)).toBe(true)
+    expect(instructionsReminder(texts).endsWith(blocks)).toBe(true)
+    expect(instructionsReminder(texts).startsWith('重申用户提示词')).toBe(true)
+    expect(instructionsReminder({ 'SOUL.md': '', 'AGENTS.md': '', 'SYSTEM_PROMPT.md': ' ' })).toBe(
+      '',
+    )
+  })
 })
 
 const config: QyConfig = {
@@ -96,7 +111,11 @@ const config: QyConfig = {
 }
 
 /** 按 `makeLoop` 的真实入参取得一次会话的系统提示词与内置部分。 */
-async function systemPrompt(extraSystem?: string): Promise<{ prompt: string; builtin: string }> {
+async function systemPrompt(extraSystem?: string): Promise<{
+  prompt: string
+  builtin: string
+  reminder: { text: string; everyTokens: number } | undefined
+}> {
   const store = new Store({ path: ':memory:' })
   const session = new Session({
     content: new ContentStore(':memory:'),
@@ -109,7 +128,11 @@ async function systemPrompt(extraSystem?: string): Promise<{ prompt: string; bui
   const state = (session as unknown as { state: SessionState }).state
   const loop = (
     drive as unknown as {
-      makeLoop(st: SessionState, m: string, adapter: unknown): { deps: { systemPrompt: string } }
+      makeLoop(
+        st: SessionState,
+        m: string,
+        adapter: unknown,
+      ): { deps: { systemPrompt: string; reminder?: { text: string; everyTokens: number } } }
     }
   ).makeLoop(state, 'deepseek-flash', {
     spec: lookupModel('deepseek-flash', 'openai_chat_completions'),
@@ -121,7 +144,7 @@ async function systemPrompt(extraSystem?: string): Promise<{ prompt: string; bui
     new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
   )
   store.close()
-  return { prompt: loop.deps.systemPrompt, builtin }
+  return { prompt: loop.deps.systemPrompt, builtin, reminder: loop.deps.reminder }
 }
 
 describe('会话的系统提示词', () => {
@@ -144,8 +167,21 @@ describe('会话的系统提示词', () => {
 
   test('没有这些文件时与内置部分逐字节相同，提示缓存的前缀不变', async () => {
     await home()
-    const { prompt, builtin } = await systemPrompt()
+    const { prompt, builtin, reminder } = await systemPrompt()
     expect(prompt).toBe(builtin)
+    expect(reminder).toBeUndefined()
+  })
+
+  /** 原始失败形状：上下文较长时模型逐渐不再遵循用户提示词，它只在系统提示词的开头出现一次。 */
+  test('有正文时把重申的正文与间隔交给对话循环', async () => {
+    await home()
+    writeInstruction('AGENTS.md', '修改前先读取文件')
+    const { reminder } = await systemPrompt()
+    expect(reminder).toEqual({
+      text: instructionsReminder(readInstructions()),
+      everyTokens: INSTRUCTION_REMINDER_TOKENS,
+    })
+    expect(reminder?.text).toContain('修改前先读取文件')
   })
 
   test('修改文件后，下一轮装配的系统提示词使用新的正文', async () => {
