@@ -683,7 +683,7 @@ agent 以**模型生成的 URL** 发起请求，而模型的 URL 来自它读取
 「完全访问」模式下模型工具（`web_fetch`、`web_search` 的 DuckDuckGo 来源、`run_command` 的 `probe_url`）不做地址检查，只核对协议：
 该模式下 `run_command` 全部放行，同一地址经 shell 即可访问，只在 `web_fetch` 一侧拒绝不构成边界。
 公网域名被解析为内网段地址的网络环境中，地址检查以 `private_network` 拒绝全部公网域名
-（实测 2026-12-02，Windows 11：`example.com` 解析为内网段地址后被拒绝）。插件的 `net.fetch` 在两种模式下都经过地址检查。
+（实测 2026-12-02，Windows 11：`example.com` 解析为内网段地址后被拒绝）。插件的 `net.fetch` 使用同一检查，该模式下同样只核对协议。
 
 ### 19.1 手动跟随重定向时须自行实现浏览器的默认行为
 

@@ -277,6 +277,30 @@ describe('net.fetch 经过 SSRF 防护', () => {
     expect(call('net.fetch', { url: 'file:///etc/passwd' })).rejects.toThrow()
   })
 
+  /** 「完全访问」模式下与 web_fetch 相同：不按地址裁决，协议的限制不变。 */
+  test('完全访问下回环地址不被拒，自动审批下同一地址被拒；非 http 协议仍被拒', async () => {
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: () => new Response('内部页面', { headers: { 'content-type': 'text/plain' } }),
+    })
+    try {
+      const { call } = await fixture()
+      const url = `http://127.0.0.1:${server.port}/`
+      await expect(call('net.fetch', { url })).rejects.toThrow()
+      const res = (await call('net.fetch', { url }, { unrestrictedPaths: true })) as {
+        status: number
+        body: string
+      }
+      expect([res.status, res.body]).toEqual([200, '内部页面'])
+      await expect(
+        call('net.fetch', { url: 'file:///etc/passwd' }, { unrestrictedPaths: true }),
+      ).rejects.toThrow()
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   test('缺少 url 被拒', async () => {
     const { call } = await fixture()
     expect(call('net.fetch', {})).rejects.toThrow('缺少 url')

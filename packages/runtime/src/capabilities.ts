@@ -169,12 +169,15 @@ export function makeCapabilityHandler(opts: CapabilityOptions): CapabilityHandle
         if (!url) throw new Error('缺少 url')
         // 与 web_fetch 使用同一套 SSRF 防护：每次重定向重新校验，按解析后的 IP 分类。
         // 插件路径更需要这层防护：URL 完全由第三方代码构造。
+        // 「完全访问」模式下与 web_fetch 相同，只核对协议（`context.unrestrictedPaths`）：声明了 `process:exec`
+        // 的插件经 exec.run 即可访问同一地址。
         const res = await safeFetch(url, {
           ...(typeof params.method === 'string' ? { method: params.method } : {}),
           ...(params.headers && typeof params.headers === 'object'
             ? { headers: params.headers as Record<string, string> }
             : {}),
           ...(typeof params.body === 'string' ? { body: params.body } : {}),
+          ...(context.unrestrictedPaths ? { unrestricted: true } : {}),
         })
         if (res.blocked) {
           throw new Error(`${res.blocked.message}（规则：${res.blocked.reason}）`)

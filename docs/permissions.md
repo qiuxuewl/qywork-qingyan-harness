@@ -263,7 +263,7 @@ DuckDuckGo 来源经同一检查发出请求；`run_command` 的 `probe_url` 只
 协议为 http/https：该模式下 `run_command` 全部放行，同一地址经 shell 即可访问，只在联网工具一侧拒绝不构成边界。
 
 公网域名被解析为内网段地址的网络环境中，`auto` 下 `web_fetch` 以 `private_network`
-拒绝这些域名；`full` 下按主机名建立连接，不受影响。插件的 `host.net.fetch` 在两种模式下都经过地址检查。
+拒绝这些域名；`full` 下按主机名建立连接，不受影响。插件的 `host.net.fetch` 使用同一检查，`full` 下同样只核对协议。
 
 ### 内置浏览器读取本机文件（只在 `auto`）
 
