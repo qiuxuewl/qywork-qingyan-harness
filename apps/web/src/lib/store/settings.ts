@@ -503,7 +503,7 @@ export function probeModel(provider: string, model: string): Promise<ProbeResult
   })
 }
 
-/** 拉取得到的一个型号。字段与服务端 `PulledModel` 一致，不含电脑端不会收到的渠道规格 `spec`。 */
+/** 拉取得到的一个型号。字段与服务端 `PulledModel` 一致，不含电脑端不会收到的生成型号渠道规格。 */
 export type PulledModel =
   | {
       id: string
@@ -512,6 +512,8 @@ export type PulledModel =
       known: boolean
       base?: string
       price?: ChatPrice
+      /** 型号列表自带的上下文窗口与输出上限，添加时写入模型库覆盖。 */
+      spec?: { contextWindow?: number; maxOutputTokens?: number }
     }
   | {
       id: string

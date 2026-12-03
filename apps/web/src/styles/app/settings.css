@@ -1875,6 +1875,11 @@ textarea.code-area::placeholder {
   margin: 4px 0 10px;
 }
 
+/* 拉取窗口的全选按钮，位于按钮行左端，与右端的取消、添加分开。只属于该对话框（B8）。 */
+.pull-all {
+  margin-right: auto;
+}
+
 /* 拉取窗口的搜索框，位于页签行右端。宽度固定：输入内容不改变页签行的排列。只属于该对话框（B8）。 */
 .pull-search {
   box-sizing: border-box;

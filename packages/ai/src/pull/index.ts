@@ -49,6 +49,11 @@ export type PulledModel =
       /** 名称以模型库 id 为前缀时对应的模型库 id，见 `chatFields`。 */
       base?: string
       price?: PulledPrice
+      /**
+       * 型号列表条目自带的上下文窗口与输出上限（`declaredSpec`），添加时写入模型库覆盖。
+       * 模型库中有同名型号时不给出：规格按模型库取得。有对应型号时仍给出：接口给出的是该接口上的实际上限。
+       */
+      spec?: PulledSpec
     }
   | {
       id: string
@@ -63,6 +68,12 @@ export type PulledModel =
     }
   /** 未知：条目没有类别，接口类型与名称也无法确定类别（`categoryOf`），由用户选定类别后添加。 */
   | { id: string; output: 'unknown' }
+
+/** 型号列表条目自带的规格，字段与模型库覆盖（`SpecOverride`）中的同名字段含义相同。 */
+export interface PulledSpec {
+  contextWindow?: number
+  maxOutputTokens?: number
+}
 
 export interface PullResult {
   /**
@@ -235,14 +246,33 @@ function listOf(body: unknown, key: string): Record<string, unknown>[] | undefin
 /**
  * 对话型号是否已收录：名称在模型库中即已收录。不在时按前缀识别（`catalogPrefixOf`），
  * 名称以模型库 id 为前缀时给出该 id 作为对应型号（第三方接口的自定义名称，如 `gemini-4-argon-high`），添加时规格按它取得。
+ *
+ * 名称形如 `<分组>:<型号>` 时（接口按线路或区域分组，如 `global:gemini-4-argon`），整个名称无法识别时再按冒号之后的部分识别：
+ * 与模型库 id 相同或以它为前缀时给出该 id 作为对应型号。先按整个名称识别：冒号之后也可以是标签（`name:latest`）。
  */
 function chatFields(id: string, kind: ProviderKind): { known: boolean; base?: string } {
   if (lookupModel(id, kind).catalogued !== false) return { known: true }
-  const base = catalogPrefixOf(
-    id,
-    builtinCatalog().map((m) => m.id),
-  )
+  const ids = builtinCatalog().map((m) => m.id)
+  const colon = id.indexOf(':')
+  const bare = colon >= 0 ? id.slice(colon + 1) : ''
+  const base = catalogPrefixOf(id, ids) ?? (ids.includes(bare) ? bare : catalogPrefixOf(bare, ids))
   return base ? { known: false, base } : { known: false }
+}
+
+/**
+ * 型号列表条目自带的上下文窗口与输出上限：`context_length`（或 `context_window`）与 `max_output_tokens`。
+ * 不是正整数的值不采用；两项都没有时返回 undefined。
+ */
+function declaredSpec(entry: Record<string, unknown>): PulledSpec | undefined {
+  const positive = (v: unknown) =>
+    typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined
+  const contextWindow = positive(entry.context_length) ?? positive(entry.context_window)
+  const maxOutputTokens = positive(entry.max_output_tokens)
+  if (contextWindow === undefined && maxOutputTokens === undefined) return undefined
+  return {
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+  }
 }
 
 /**
@@ -381,7 +411,8 @@ const MODALITY_OUTPUT: Record<string, 'chat' | MediaOutput> = {
 }
 
 /**
- * 条目自带的类别：先读 `domain`，没有时读 `modalities.output_modalities`（输出含文字即为对话）。
+ * 条目自带的类别：先读 `domain`，没有时读输出模态（输出含文字即为对话）。输出模态有两种写法：
+ * `modalities.output_modalities` 与 `modalities.output`。
  * 返回 null 表示不列出（含 `status` 为 `Shutdown` 的已下线型号）；undefined 表示条目只有名称，由调用方按名称识别。
  * 方舟的条目带这些字段，但部分条目 `domain` 为空或缺少输出模态，因此两者依次读取。
  */
@@ -389,7 +420,8 @@ function declaredOutput(entry: Record<string, unknown>): 'chat' | MediaOutput | 
   if (entry.status === 'Shutdown') return null
   const domain = typeof entry.domain === 'string' ? DOMAIN_OUTPUT[entry.domain] : undefined
   if (domain !== undefined) return domain
-  const out = record(entry.modalities)?.output_modalities
+  const modalities = record(entry.modalities)
+  const out = modalities?.output_modalities ?? modalities?.output
   if (!Array.isArray(out) || !out.length) return undefined
   const outputs = out.flatMap((m) =>
     typeof m === 'string' && MODALITY_OUTPUT[m] ? [MODALITY_OUTPUT[m]] : [],
@@ -423,12 +455,14 @@ function fromModelList(
       listed.set(id, { id, output })
     } else if (output === 'chat') {
       const price = prices?.get(id)
+      const spec = chat.known ? undefined : declaredSpec(entry)
       listed.set(id, {
         id,
         output,
         ...(kind ? { kind } : {}),
         ...chat,
         ...(price ? { price } : {}),
+        ...(spec ? { spec } : {}),
       })
     } else if (media?.output === output) {
       listed.set(id, {

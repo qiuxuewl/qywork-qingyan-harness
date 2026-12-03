@@ -100,6 +100,24 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
       return next
     })
 
+  /** 当前显示的行中可以勾选的型号：已添加与未选定类别的不在其中。 */
+  const selectable = () =>
+    rows().flatMap((m) => (m.output !== 'unknown' && !added(m.id) ? [m.id] : []))
+  const allPicked = () => selectable().length > 0 && selectable().every((id) => picked().has(id))
+  /** 全选只作用于当前显示的行：搜索或切换页签后，其余行的勾选不变。 */
+  const toggleAll = () => {
+    const ids = selectable()
+    const on = !allPicked()
+    setPicked((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) {
+        if (on) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
   // 保存在窗口关闭后才执行：编辑函数中不能读取 props，接口名在操作时取出。
   const submit = () => {
     const provider = props.provider
@@ -261,6 +279,14 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
         </Show>
       </section>
       <div class="confirm-actions">
+        <button
+          class="btn-ghost pull-all"
+          type="button"
+          disabled={selectable().length === 0}
+          onClick={toggleAll}
+        >
+          {allPicked() ? '取消全选' : '全选'}
+        </button>
         <button class="btn-ghost" type="button" onClick={props.onClose}>
           取消
         </button>

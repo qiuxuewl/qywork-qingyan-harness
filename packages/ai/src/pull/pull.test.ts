@@ -303,6 +303,61 @@ test('型号列表中以模型库 id 为前缀的对话型号归入对话，对�
   expect(by.get('gemini-4-argonx')).toEqual({ id: 'gemini-4-argonx', output: 'unknown' })
 })
 
+/**
+ * 原始失败形状：按线路分组的接口上名称为 `<分组>:<型号>`，条目带输出模态（`modalities.output`）、上下文窗口与输出上限，
+ * 拉取后全部列为未知，添加后上下文窗口按默认值计算。
+ */
+test('型号列表的条目带 modalities.output 与规格时按其归类并带出规格；名称带分组前缀时按冒号之后的部分对应模型库', async () => {
+  const { target } = site({
+    '/v1/models': {
+      data: [
+        {
+          id: 'cn:fast-model',
+          context_length: 300000,
+          max_output_tokens: 48000,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+        },
+        { id: 'global:gemini-4-argon', context_window: 200000, modalities: { output: ['text'] } },
+        { id: 'global:gemini-4-argon-high', context_length: 0, modalities: { output: ['text'] } },
+        { id: 'cn:paint-alpha', modalities: { output: ['image'] } },
+        { id: 'gemini-4-argon', context_length: 1000, modalities: { output: ['text'] } },
+        { id: 'global:gemini-4-argonx' },
+        { id: 'local:latest' },
+      ],
+    },
+  })
+  const by = new Map((await pullModels(target, signal())).models.map((m) => [m.id, m]))
+  expect(by.get('cn:fast-model')).toEqual({
+    id: 'cn:fast-model',
+    output: 'chat',
+    known: false,
+    spec: { contextWindow: 300000, maxOutputTokens: 48000 },
+  })
+  expect(by.get('global:gemini-4-argon')).toEqual({
+    id: 'global:gemini-4-argon',
+    output: 'chat',
+    known: false,
+    base: 'gemini-4-argon',
+    spec: { contextWindow: 200000 },
+  })
+  // 不是正整数的规格不采用。
+  expect(by.get('global:gemini-4-argon-high')).toEqual({
+    id: 'global:gemini-4-argon-high',
+    output: 'chat',
+    known: false,
+    base: 'gemini-4-argon',
+  })
+  expect(by.get('cn:paint-alpha')).toMatchObject({ output: 'image', known: false })
+  // 模型库中有同名型号时规格按模型库取得，不带列表中的规格。
+  expect(by.get('gemini-4-argon')).toEqual({ id: 'gemini-4-argon', output: 'chat', known: true })
+  // 没有类别也无法按名称识别的条目仍为未知：冒号之后的部分不是模型库 id，也不以它加分隔符开头。
+  expect(by.get('global:gemini-4-argonx')).toEqual({
+    id: 'global:gemini-4-argonx',
+    output: 'unknown',
+  })
+  expect(by.get('local:latest')).toEqual({ id: 'local:latest', output: 'unknown' })
+})
+
 test('计费清单中以模型库 id 为前缀的对话型号带对应型号', async () => {
   const { target } = site({
     '/api/pricing': {

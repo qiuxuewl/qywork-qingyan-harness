@@ -117,6 +117,65 @@ test('添加：对话型号写入价格与对应型号，生成型号写入协�
   expect(addPulled(next, 'relay', picks)).toBeNull()
 })
 
+/** 原始失败形状：模型库中没有的型号添加后上下文窗口按默认值计算，接口在型号列表中给出的上限没有被采用。 */
+test('添加：型号列表自带的上下文窗口与输出上限写入模型库覆盖，与对应型号写在同一条目', () => {
+  const next = addPulled(base(), 'relay', [
+    {
+      model: {
+        id: 'cn:fast-model',
+        output: 'chat',
+        known: false,
+        spec: { contextWindow: 300000, maxOutputTokens: 48000 },
+      },
+    },
+    {
+      model: {
+        id: 'global:deepseek-flash',
+        output: 'chat',
+        known: false,
+        spec: { contextWindow: 200000 },
+      },
+      base: 'deepseek-flash',
+    },
+  ])!
+  expect(next.catalog).toEqual({
+    'cn:fast-model|openai_chat_completions': { contextWindow: 300000, maxOutputTokens: 48000 },
+    'global:deepseek-flash|openai_chat_completions': {
+      contextWindow: 200000,
+      base: 'deepseek-flash',
+    },
+  })
+})
+
+/** 原始失败形状：拉取之前已经添加的型号不在「添加」的范围内，上下文窗口一直按默认值计算。 */
+test('刷新：已添加的型号补入型号列表自带的规格；模型库覆盖中已有的值不改', () => {
+  const cfg: RedactedConfig = {
+    ...base(),
+    catalog: { 'old-chat|openai_chat_completions': { contextWindow: 64000 } },
+  }
+  const next = refreshPulled(cfg, 'relay', {
+    source: 'models',
+    models: [
+      {
+        id: 'claude-sonnet-5-5',
+        output: 'chat',
+        known: false,
+        spec: { contextWindow: 300000, maxOutputTokens: 48000 },
+      },
+      {
+        id: 'old-chat',
+        output: 'chat',
+        known: false,
+        spec: { contextWindow: 128000, maxOutputTokens: 8000 },
+      },
+    ],
+  })!
+  expect(next.catalog).toEqual({
+    'claude-sonnet-5-5|openai_chat_completions': { contextWindow: 300000, maxOutputTokens: 48000 },
+    'old-chat|openai_chat_completions': { contextWindow: 64000, maxOutputTokens: 8000 },
+  })
+})
+
 const LIBRARY: MediaLibraryModel[] = [
   {
     id: 'gpt-image-2.5-sunburst',

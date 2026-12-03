@@ -15,7 +15,8 @@ import type {
 import { carryBase, type KindMove, withoutCalibration } from './provider-edit.ts'
 
 /**
- * 拉取结果中有的型号：对话型号更新价格（价格不明时删除旧价格）与协议，对话与生成型号都清除已下架标记。
+ * 拉取结果中有的型号：对话型号更新价格（价格不明时删除旧价格）与协议，补入型号列表自带而模型库覆盖中没有的规格，
+ * 对话与生成型号都清除已下架标记。
  * 拉取结果中没有的型号：只有来源是第三方接口的计费清单时标记已下架，型号列表不完整，不据此标记。
  * 对话型号的协议改变时，对应型号复制到新协议的键下，思考参数的检测结论删除（`provider-edit.ts`）。
  */
@@ -45,7 +46,18 @@ export function refreshPulled(
       return [id, withoutCalibration(refreshed)]
     }),
   )
-  const catalog = carryBase(cur.catalog, moves)
+  let catalog = carryBase(cur.catalog, moves)
+  // 型号列表自带的上下文窗口与输出上限：模型库覆盖中没有该项时补入；已有的值不改，它可能是用户填写的。
+  for (const [id, m] of Object.entries(models)) {
+    const hit = pulled.get(id)
+    if (hit?.output !== 'chat' || !hit.spec) continue
+    const key = `${id}|${m.kind ?? owner.kind}`
+    const entry = catalog?.[key] ?? {}
+    const missing = Object.fromEntries(
+      Object.entries(hit.spec).filter(([field]) => entry[field] === undefined),
+    )
+    if (Object.keys(missing).length) catalog = { ...catalog, [key]: { ...entry, ...missing } }
+  }
   const media = Object.fromEntries(
     Object.entries(owner.media ?? {}).map(([id, m]): [string, RedactedMediaModel] => {
       const { delisted: _delisted, ...rest } = m
@@ -103,8 +115,8 @@ export function withBase(
 }
 
 /**
- * 添加选定的型号。对话型号写入价格，对应型号写入模型库覆盖（「型号 × 协议」）；生成型号写入协议，
- * 对应型号写入 `spec: { base }`。
+ * 添加选定的型号。对话型号写入价格，对应型号与型号列表自带的规格（上下文窗口、输出上限）写入模型库覆盖
+ * （「型号 × 协议」）；生成型号写入协议，对应型号写入 `spec: { base }`。
  * 没有默认对话模型时，第一个添加的对话型号成为默认模型；某一类生成没有默认模型时，第一个添加的成为默认。
  * 已有的默认值不改变。
  */
@@ -126,9 +138,9 @@ export function addPulled(
         ...(model.kind ? { kind: model.kind } : {}),
         ...(model.price ? { price: model.price } : {}),
       }
-      if (base) {
+      if (base || model.spec) {
         const key = `${model.id}|${model.kind ?? owner.kind}`
-        catalog[key] = { ...catalog[key], base }
+        catalog[key] = { ...catalog[key], ...model.spec, ...(base ? { base } : {}) }
       }
       continue
     }
