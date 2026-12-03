@@ -127,7 +127,7 @@
   border: 1px solid var(--border-default);
   border-bottom: 0;
   border-radius: var(--r-xl) var(--r-xl) 0 0;
-  background: var(--bg-raised);
+  background: var(--content-raised);
 }
 .composer-rails:empty {
   display: none;
@@ -281,7 +281,7 @@
      模型等菜单需以自身层级覆盖侧面板的拖拽把手，否则菜单上仍能触发拖动。 */
   border: 1px solid var(--border-default);
   border-radius: var(--r-xl);
-  background: var(--bg-raised);
+  background: var(--content-raised);
   box-shadow: var(--shadow-sm);
   transition:
     border-color var(--t-base) var(--ease),
@@ -1063,6 +1063,11 @@
     max-width: 760px;
     margin: 0 auto;
     padding: 0 var(--s-5) calc(28px + var(--safe-bottom));
+  }
+  /* 停靠的输入框位于文件正文之上，底色取不透明的 `--bg-raised`：取 `--content-raised` 时其下的正文透出。 */
+  .app.panel-max .composer-body,
+  .app.panel-max .composer-rails {
+    background: var(--bg-raised);
   }
   .app.panel-max .composer-reveal {
     position: absolute;

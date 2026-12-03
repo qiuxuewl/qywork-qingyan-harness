@@ -54,6 +54,8 @@ const PERSONAL_VARIABLES = [
   '--frame-bg',
   '--content-bg',
   '--content-inset',
+  '--content-raised',
+  '--frame-raised',
   '--accent',
   '--accent-hover',
   '--accent-soft',
@@ -169,13 +171,21 @@ function writeVariables(p: Personalization | null): void {
   if (p.opacity < 1 && frame && content) {
     // 外框比内容低一层：不透明度取界面不透明度的平方，透出的背景多于内容区（85% 时为 28% 对 15%），
     // 任何背景下两层都有可辨认的差别。两者取同一不透明度时，对比强烈的背景掩盖两层底色本身的差别，
-    // 会话栏、会话区与面板显示为同一种颜色。卡片、输入框与浮层不透明，位于内容之上。
+    // 会话栏、会话区与面板显示为同一种颜色。卡片与浮层不透明，位于内容之上。
     style.setProperty('--frame-bg', toCss(withAlpha(frame, p.opacity * p.opacity)))
     style.setProperty('--content-bg', toCss(withAlpha(content, p.opacity)))
     style.setProperty('--app-bg', 'transparent')
     // 内容区中凹下的底色改为叠加色，随内容区透出背景（见 `tokens.css` 的 `--content-inset`）。
     const inset = token('--bg-inset')
     if (inset) style.setProperty('--content-inset', toCss(overlayFor(content, inset)))
+    // 输入框与「新建 work」透出的背景与会话区相同（见 `tokens.css` 的 `--content-raised`）。
+    // 输入框绘制于会话区上，取叠加色。「新建 work」绘制于外框上，外框的不透明度为 o²：
+    // 再叠一层不透明度为 o / (1 + o) 的凸起色，合成后为 1 - (1 - o²)(1 - o / (1 + o)) = o。
+    const raised = token('--bg-raised')
+    if (raised) {
+      style.setProperty('--content-raised', toCss(overlayFor(content, raised)))
+      style.setProperty('--frame-raised', toCss(withAlpha(raised, p.opacity / (1 + p.opacity))))
+    }
   }
   const accent = p.accent ? parseColor(p.accent) : null
   if (accent && content) {

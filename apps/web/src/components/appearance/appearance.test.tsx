@@ -16,8 +16,8 @@ beforeAll(() => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   const style = document.createElement('style')
   style.textContent = `
-    :root { --bg-sunken: #f7f7f8; --bg-app: #ffffff; --bg-inset: #f2f2f3; }
-    :root[data-theme="dark"] { --bg-sunken: #151517; --bg-app: #0c0c0d; --bg-inset: #202024; }
+    :root { --bg-sunken: #f7f7f8; --bg-app: #ffffff; --bg-inset: #f2f2f3; --bg-raised: #ffffff; }
+    :root[data-theme="dark"] { --bg-sunken: #151517; --bg-app: #0c0c0d; --bg-inset: #202024; --bg-raised: #1b1b1e; }
   `
   document.head.append(style)
 })
@@ -78,6 +78,10 @@ describe('外观权威', () => {
     expect(root.style.getPropertyValue('--content-bg')).toBe('rgba(12, 12, 13, 0.5)')
     // 内容区中凹下的底色（气泡、代码块）为叠在内容底色上的半透明白，随内容区透出背景。
     expect(root.style.getPropertyValue('--content-inset')).toBe('rgba(255, 255, 255, 0.087)')
+    // 输入框为叠在内容底色上的半透明白；「新建 work」叠在外框上，两层合成后的不透明度等于界面不透明度：
+    // 1 - (1 - 0.25) × (1 - 0.333) = 0.5。
+    expect(root.style.getPropertyValue('--content-raised')).toBe('rgba(255, 255, 255, 0.065)')
+    expect(root.style.getPropertyValue('--frame-raised')).toBe('rgba(27, 27, 30, 0.333)')
     expect(root.style.getPropertyValue('--accent')).toBe('rgba(124, 58, 237, 1)')
     expect(root.style.getPropertyValue('--accent-fg')).toBe('#ffffff')
     // 生成进度的色阶不属于强调色，保持 `tokens.css` 的值。
@@ -91,6 +95,9 @@ describe('外观权威', () => {
     expect(root.getAttribute('data-theme')).toBe('light')
     expect(root.style.getPropertyValue('--frame-bg')).toBe('rgba(247, 247, 248, 0.25)')
     expect(root.style.getPropertyValue('--content-inset')).toBe('rgba(0, 0, 0, 0.05)')
+    // 浅色下凸起色与内容底色相同，输入框不再叠加颜色，透出的背景与会话区相同。
+    expect(root.style.getPropertyValue('--content-raised')).toBe('rgba(0, 0, 0, 0)')
+    expect(root.style.getPropertyValue('--frame-raised')).toBe('rgba(255, 255, 255, 0.333)')
     expect(store.paintedPersonalization()?.personalization).toEqual(sample)
   })
 
@@ -153,6 +160,8 @@ describe('外观权威', () => {
     })
     expect(root.style.getPropertyValue('--frame-bg')).toBe('')
     expect(root.style.getPropertyValue('--content-inset')).toBe('')
+    expect(root.style.getPropertyValue('--content-raised')).toBe('')
+    expect(root.style.getPropertyValue('--frame-raised')).toBe('')
     expect(root.style.getPropertyValue('--accent')).toBe('')
     store.paintPersonalization({ personalization: sample, imageUrl: null })
     store.paintPersonalization(null)
