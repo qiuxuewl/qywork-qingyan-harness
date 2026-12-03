@@ -1,7 +1,7 @@
 import type { RunUsage, StopReason } from '@qywork/core'
 import { formatCosts, runCosts } from '@qywork/core'
 import { Show } from 'solid-js'
-import { compact, hitRate, stopReasonLabel } from '../../../lib/step-view.ts'
+import { compact, elapsedText, hitRate, stopReasonLabel } from '../../../lib/step-view.ts'
 
 /**
  * Run 收尾条：停止原因、实际用量与耗时，每轮一条。
@@ -59,17 +59,7 @@ export function RunStatusBar(props: {
 
   return (
     <div class="run-strip" classList={{ done: !props.running, abnormal: !normal() }}>
-      {/* 运行指示条：运行时星点流动、五段依次提亮，执行完毕后暂停动画并降低亮度。
-          「运行中」与「已执行完毕」必须在视野边缘即可区分，仅靠文字变化无法做到。
-          五段分别编写：每段各有一条错开延时的动画与各自的星点数。 */}
-      <span class="run-galaxy" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-        <span />
-        <span />
-      </span>
-
+      {/* 不设动效：运行中由逐秒变化的耗时与末位的当前动作表示，执行完毕后两者都不再变化。 */}
       <span class="run-readout">
         {/* 本轮开始的确认到达前保留耗时列，避免确认到达时后续读数发生位移。 */}
         <Show when={props.running || props.elapsed !== null}>
@@ -78,7 +68,7 @@ export function RunStatusBar(props: {
             data-tip={props.elapsed === null ? undefined : '本轮耗时'}
             aria-hidden={props.elapsed === null}
           >
-            {props.elapsed === null ? '' : `${props.elapsed.toFixed(1)}s`}
+            {props.elapsed === null ? '' : elapsedText(props.elapsed)}
           </span>
         </Show>
         <Show when={props.usage}>

@@ -2,7 +2,7 @@ import type { Currency, ProviderRequest, Run, SpendOutput, UsageLedgerRow } from
 import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
 import { createMemo, createResource, For, Show } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
-import { requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
+import { elapsedText, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
 import { client, modelName, openSettings } from '../../lib/store/index.ts'
 import { IconChevron, IconRows } from '../Icons.tsx'
 import { clockOf, money, NA, num } from './format.ts'
@@ -82,7 +82,7 @@ function RunRow(props: {
   /** 执行完毕后才显示耗时。运行中的轮次由「进行中」标记表示，不重复显示耗时。 */
   const elapsed = () => {
     const end = r().finishedAt
-    return end === null ? null : `${((end - r().createdAt) / 1000).toFixed(1)}s`
+    return end === null ? null : elapsedText((end - r().createdAt) / 1000)
   }
 
   return (

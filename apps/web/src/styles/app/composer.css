@@ -13,10 +13,14 @@
    * 正文会在空白处被截去半行。
    * 正文与输入框之间的间距由 `.transcript-inner` 的 padding-bottom 提供，
    * 使裁切边与输入框上沿重合，滚动时正文从输入框下方经过，而不是在空白处被截断。 */
-  padding: 0 var(--s-5) calc(var(--s-4) + var(--safe-bottom));
-  max-width: 760px;
+  /* 不设宽度上限：输入区与会话列都占满会话区，随窗口与右侧面板的宽度变化。
+   *
+   * 横向内边距为 `--s-5` 加会话流滚动条槽的宽度（`--transcript-gutter`）。会话流两侧各预留一道槽
+   * （`.transcript` 的 `scrollbar-gutter`），正文排在两道槽之间；输入区不是滚动容器，没有槽，
+   * 按同一宽度内缩后输入框中的文字与正文对齐在同一条竖线上。
+   * 槽宽随引擎与系统不同，不要写成定值：由 `Transcript.tsx` 测量后写在 `.main` 上，测量之前按 0 计算。 */
+  padding: 0 calc(var(--s-5) + var(--transcript-gutter, 0px)) calc(var(--s-4) + var(--safe-bottom));
   width: 100%;
-  margin: 0 auto;
 }
 
 .live-dot {
@@ -1053,8 +1057,12 @@
    * 面板放大后输入框默认不遮挡文件正文，只在底部保留一个 72 × 24 的命中区。
    * 实际绘制的是中间一条 36px 细线：足以被发现，又不会被误认为另一个工具按钮。
    */
+  /* 停靠的输入框悬浮在文件正文之上，宽度取定值并居中：占满面板宽度时遮挡的正文过多。
+     此时没有会话流，横向内边距不计滚动条槽。 */
   .app.panel-max .composer-wrap {
-    padding-bottom: calc(28px + var(--safe-bottom));
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 0 var(--s-5) calc(28px + var(--safe-bottom));
   }
   .app.panel-max .composer-reveal {
     position: absolute;

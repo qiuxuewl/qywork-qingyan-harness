@@ -331,19 +331,18 @@ test('按下发送即开始计时，开始事件到达时计时连续且不重�
     const pressedAt = now
     store.sendMessage('开始')
     const strip = host.querySelector('.run-strip')
-    const galaxy = host.querySelector('.run-galaxy')
     const elapsed = host.querySelector('.run-elapsed')
     expect(elapsed).not.toBeNull()
-    expect(elapsed?.textContent).toBe('0.0s')
+    expect(elapsed?.textContent).toBe('0秒')
     expect(strip?.querySelector('.run-live')?.textContent).toBe('正在请求…')
 
     // 服务端在按下发送 400ms 后接受消息，准备阶段持续 3 秒后才发出开始事件；本机按下的时刻保留不变。
     now += 1_500
-    await until(() => elapsed?.textContent === '1.5s', '耗时栏显示 1.5s')
-    expect(elapsed?.textContent).toBe('1.5s')
+    await until(() => elapsed?.textContent === '1秒', '耗时栏显示 1秒')
+    expect(elapsed?.textContent).toBe('1秒')
     now += 1_500
-    await until(() => elapsed?.textContent === '3.0s', '耗时栏显示 3.0s')
-    expect(elapsed?.textContent).toBe('3.0s')
+    await until(() => elapsed?.textContent === '3秒', '耗时栏显示 3秒')
+    expect(elapsed?.textContent).toBe('3秒')
     store.applyEvent({
       seq: 1,
       at: now,
@@ -358,13 +357,12 @@ test('按下发送即开始计时，开始事件到达时计时连续且不重�
       },
     } as never)
     expect(host.querySelector('.run-strip')).toBe(strip)
-    expect(host.querySelector('.run-galaxy')).toBe(galaxy)
     expect(host.querySelector('.run-elapsed')).toBe(elapsed)
-    expect(elapsed?.textContent).toBe('3.0s')
+    expect(elapsed?.textContent).toBe('3秒')
 
-    now += 200
-    await until(() => elapsed?.textContent === '3.2s', '耗时栏显示 3.2s')
-    expect(elapsed?.textContent).toBe('3.2s')
+    now += 1_200
+    await until(() => elapsed?.textContent === '4秒', '耗时栏显示 4秒')
+    expect(elapsed?.textContent).toBe('4秒')
   } finally {
     dispose()
     host.remove()
@@ -586,7 +584,7 @@ test('其他设备发起的轮次：服务端的开始时刻按握手时差换�
         startedAt: now - 10_000,
       },
     } as never)
-    expect(host.querySelector('.run-elapsed')?.textContent).toBe('3.0s')
+    expect(host.querySelector('.run-elapsed')?.textContent).toBe('3秒')
   } finally {
     dispose()
     host.remove()
@@ -724,13 +722,13 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
 
     // t=65 s：距末段 5 秒，未达到切换提示的阈值，状态文字仍为「正在回复…」。
     now = t0 + 65_000
-    await until(() => elapsed() === '65.0s', '耗时栏显示 65.0s')
+    await until(() => elapsed() === '1分05秒', '耗时栏显示 1分05秒')
     expect(now - store.viewOf(id).request!.lastContentAt!).toBe(5_000)
     expect(note()).toBe('正在回复…')
 
     // 再过 30 秒超过阈值：显示距末段的 35 秒。按首段计算会显示 95 秒。
     now = t0 + 95_000
-    await until(() => elapsed() === '95.0s', '耗时栏显示 95.0s')
+    await until(() => elapsed() === '1分35秒', '耗时栏显示 1分35秒')
     expect(note()).toBe('已 35 秒无新增内容')
 
     /*
@@ -2051,7 +2049,7 @@ describe('子会话与主会话共用流式外壳', () => {
 
     try {
       expect(host.querySelector('.run-strip')).not.toBeNull()
-      expect(host.querySelector('.run-galaxy')).not.toBeNull()
+      expect(host.querySelector('.run-readout')).not.toBeNull()
     } finally {
       finishLoad({ messages: [], steps: [], runs: [], todos: [], nextCursor: null })
       await Promise.resolve()
@@ -2155,7 +2153,7 @@ describe('子会话与主会话共用流式外壳', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(host.querySelector('.child-cv-todos')).toBeNull()
       expect(host.querySelector('.run-strip')).not.toBeNull()
-      expect(host.querySelector('.run-galaxy')).not.toBeNull()
+      expect(host.querySelector('.run-readout')).not.toBeNull()
 
       const details = host.querySelector<HTMLDetailsElement>('details')!
       details.open = true

@@ -13,6 +13,7 @@ import {
   compact,
   delegateGraph,
   diffFrom,
+  elapsedText,
   fileDelta,
   firstLine,
   firstString,
@@ -188,6 +189,19 @@ describe('读数格式', () => {
     expect(compact(1234)).toBe('1.2K')
     expect(compact(86_800)).toBe('87K')
     expect(compact(1_430_000)).toBe('1.43M')
+  })
+
+  /** 原始失败形状：耗时一律以带一位小数的秒数显示，三分钟显示为「186.2s」。 */
+  test('耗时按小时、分、秒分段，取整秒，不带小数', () => {
+    expect(elapsedText(0)).toBe('0秒')
+    expect(elapsedText(2.3)).toBe('2秒')
+    expect(elapsedText(59.9)).toBe('59秒')
+    expect(elapsedText(60)).toBe('1分00秒')
+    expect(elapsedText(186.2)).toBe('3分06秒')
+    expect(elapsedText(3599)).toBe('59分59秒')
+    expect(elapsedText(3600)).toBe('1小时00分00秒')
+    expect(elapsedText(3723.8)).toBe('1小时02分03秒')
+    expect(elapsedText(-1)).toBe('0秒')
   })
 
   /** 没有逐轮记录时回落到整轮累计；在该路径上 `null` 仍表示未知。 */

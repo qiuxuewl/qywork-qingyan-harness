@@ -18,12 +18,11 @@
   /*
    * 两侧都预留滚动条槽。
    *
-   * 只在右侧预留时，内容盒比 .main 窄 10px，`margin: 0 auto` 的会话正文整体左移 5px；
-   * 输入区不是滚动容器，按 .main 的整宽居中。两者同为 max-width 760 + auto，
-   * 中线因此相差半个滚动条宽度。
+   * 只在右侧预留时，会话正文的左沿与 .main 的左沿重合，右沿让出一条滚动条的宽度；
+   * 输入区不是滚动容器，两侧都不让出，两者的中线因此相差半个滚动条宽度。
    *
-   * both-edges 在两侧对称预留，正文的居中基准回到 .main 的整宽，与输入区共用同一条中线。
-   * 不要改为给输入区加 padding-right：该值取决于系统滚动条宽度，固定的数字无法保持一致。
+   * both-edges 在两侧对称预留，正文与输入区共用同一条中线。输入区按槽宽内缩，使两者外沿对齐：
+   * 槽宽取决于引擎与系统，由 `Transcript.tsx` 测量后写入 `--transcript-gutter`，不要写成固定的数字。
    */
   scrollbar-gutter: stable both-edges;
 }
@@ -55,8 +54,7 @@
 }
 
 .transcript-inner {
-  max-width: 760px;
-  margin: 0 auto;
+  /* 不设宽度上限：会话列占满会话区，随窗口与右侧面板的宽度变化；输入区同样占满（`.composer-wrap`）。 */
   /* 横向边距 = 输入区的 s-5 加 `--composer-text-inset`：对齐的是输入框中的文字列，
      不是输入框边框（理由见 tokens.css 中该变量的注释）。 */
   /* 底部留白 = 滚动到末尾时正文与输入框之间的距离。设在此处而不是输入区的
@@ -937,20 +935,18 @@
 /* ── 运行读数条 ──
  *
  * 本轮花费的唯一显示位置，输入区不显示金额。
- * 左侧五个 8×8、带星点纹理的方块表示本轮是否仍在运行：文字变化在视野边缘难以察觉，
- * 动效可以。执行完毕后不隐藏，而是暂停动画并降低亮度：读数需保留在对应轮次下方。
+ * 只有一行读数，不带动效：运行中由逐秒变化的耗时与末位的当前动作表示。
+ * 行高随字体比例变化：取定值时，字体比例较大的文字高于行盒，被本条的 `overflow: hidden` 裁去上下两端。
  */
 .run-strip {
-  display: grid;
-  grid-template-columns: 56px minmax(0, max-content);
+  display: flex;
   align-items: center;
-  column-gap: 7px;
-  min-height: 16px;
+  min-height: calc(16px * var(--font-scale));
   margin: 7px 0 2px;
   overflow: hidden;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
-  line-height: 16px;
+  line-height: calc(16px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -979,163 +975,6 @@
  * `.transcript-inner` 的下内边距设置。位置由 JS 负责，留白由 CSS 负责，两者不要互换。
  */
 
-/*
- * 五个 8×8 的方块，颜色逐格加深再恢复，方块内嵌白色星点。
- *
- * 每格是独立元素，而不是由一个元素经遮罩分割：遮罩只有一个 `mask-size`，
- * 五格只能同时变化，无法逐格推进。
- *
- * 底色为纯色，深浅由动画逐格改变。底色设为左浅右深的固定梯度时，最左格 `#ddd6fe`
- * 已接近白底，动画对它的改变很小，左半部分几乎没有动效。执行完毕后的静止梯度另行设置，
- * 见下方 `.run-strip.done`。
- *
- * 每格的星点按 `--x` 向左偏移各自的一段，五格连起来构成一条连续穿过间隙的星点带。
- * 修改格宽或间隙时须同步修改 `--x` 的 12px（格宽 + 间隙）。
- *
- * 高度取偶数：方块在 16px 高的行中居中，7px 时落在 4.5px 处，读数条随正文移动时
- * 该半像素每帧向不同方向取整，方块相对文字上下抖动。
- */
-.run-galaxy {
-  display: flex;
-  gap: 4px;
-  height: 8px;
-}
-.run-galaxy > span {
-  --x: calc(var(--i) * 12px);
-  position: relative;
-  overflow: hidden;
-  width: 8px;
-  height: 8px;
-  border-radius: 1px;
-  background: var(--vivid-100);
-  /* 必须使用 `linear`：缓动函数按相邻两个关键帧计算，六个色标会产生六次停顿，
-     颜色变化时断时续。 */
-  animation: run-blocks 1.8s linear infinite;
-  animation-delay: calc(var(--i) * 0.18s);
-}
-/*
- * `--i` 是方块序号，决定该格取星点带的哪一段以及动画延迟。
- *
- * 星点数逐格为 1 1 2 2 3（左疏右密）：每格的星点贴图与方块同尺寸（8×8），
- * 贴图中绘制几颗，方块内就始终可见几颗。贴图宽必须等于格宽，否则流动时可见星点数
- * 会变化，疏密梯度不再成立。
- */
-.run-galaxy > span:nth-child(1) {
-  --i: 0;
-}
-.run-galaxy > span:nth-child(2) {
-  --i: 1;
-}
-.run-galaxy > span:nth-child(3) {
-  --i: 2;
-}
-.run-galaxy > span:nth-child(4) {
-  --i: 3;
-}
-.run-galaxy > span:nth-child(5) {
-  --i: 4;
-}
-/*
- * 动画经过四个色标，而不是同一紫色的明暗变化：明暗变化只有深浅两端可辨，中间几档
- * 难以区分，五格只能分辨出两档颜色。四档整体比 `.run-strip.done` 的静止梯度浅一级，
- * 档间间距不变：调整深浅时四档同时调整，只调其中一两档会使层级差消失。
- *
- * 各格延迟必须是周期的十分之一，且加深段占周期的四成：五格恰好覆盖加深段，
- * 最深的一格向右移动，其后各格依次变浅；延迟更大时首尾不衔接，条上同时出现两处深色。
- *
- * 周期的六成为静止段，五格都停在最浅一档，与左栏会话行的 `.conv-run` 节奏相同
- * （`.conv-run` 改变纯色的透明度，此处切换色标）。没有静止段时整条持续变化，
- * 反而难以辨认为动画。
- */
-@keyframes run-blocks {
-  0%,
-  60%,
-  100% {
-    background-color: #ede9fe;
-  }
-  10% {
-    background-color: #c4b5fd;
-  }
-  20% {
-    background-color: #8b5cf6;
-  }
-  30% {
-    background-color: #6d28d9;
-  }
-  40% {
-    background-color: #8b5cf6;
-  }
-  50% {
-    background-color: #c4b5fd;
-  }
-}
-.run-galaxy > span::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-repeat: repeat;
-  background-size: 8px 8px;
-  background-position: calc(var(--x) * -1) 0;
-  animation: run-stars 2.1s linear infinite;
-}
-.run-galaxy > span:nth-child(1)::before {
-  background-image: radial-gradient(
-    circle at 4px 4.2px,
-    rgba(255, 255, 255, 0.92) 0 0.6px,
-    transparent 0.95px
-  );
-}
-.run-galaxy > span:nth-child(2)::before {
-  background-image: radial-gradient(
-    circle at 2.6px 5.4px,
-    rgba(255, 255, 255, 0.93) 0 0.6px,
-    transparent 0.95px
-  );
-}
-.run-galaxy > span:nth-child(3)::before {
-  background-image:
-    radial-gradient(circle at 2.7px 5.5px, rgba(255, 255, 255, 0.95) 0 0.6px, transparent 0.95px),
-    radial-gradient(circle at 6.1px 2.5px, rgba(250, 249, 255, 0.9) 0 0.55px, transparent 0.9px);
-}
-.run-galaxy > span:nth-child(4)::before {
-  background-image:
-    radial-gradient(circle at 2.1px 6.2px, rgba(255, 255, 255, 0.95) 0 0.6px, transparent 0.95px),
-    radial-gradient(circle at 5.6px 2.4px, rgba(250, 249, 255, 0.9) 0 0.55px, transparent 0.9px);
-}
-.run-galaxy > span:nth-child(5)::before {
-  background-image:
-    radial-gradient(circle at 2.3px 2.2px, rgba(255, 255, 255, 0.96) 0 0.65px, transparent 1px),
-    radial-gradient(circle at 4.4px 5.9px, rgba(250, 249, 255, 0.92) 0 0.55px, transparent 0.9px),
-    radial-gradient(circle at 6.8px 3.4px, rgba(244, 242, 255, 0.9) 0 0.6px, transparent 0.95px);
-}
-/* 执行完毕后显示由浅入深的静止梯度，与运行中的纯色底不同：静止梯度不参与动画，
-   无需为加深预留空间。 */
-.run-strip.done .run-galaxy {
-  opacity: 0.58;
-}
-.run-strip.done .run-galaxy > span {
-  background:
-    linear-gradient(
-      90deg,
-      var(--vivid-200) 0%,
-      var(--vivid-400) 30%,
-      var(--vivid-600) 62%,
-      var(--vivid-800) 100%
-    )
-    calc(var(--x) * -1) 0 / 56px 8px;
-  opacity: 1;
-  animation: none;
-}
-.run-strip.done .run-galaxy > span::before {
-  animation-play-state: paused;
-}
-/* 位移量取贴图宽的整数倍（3 × 8px），否则每个周期的衔接处星点位置会跳变。 */
-@keyframes run-stars {
-  to {
-    background-position: calc(var(--x) * -1 + 24px) 0;
-  }
-}
-
 .run-readout {
   display: inline-flex;
   align-items: center;
@@ -1148,10 +987,10 @@
   flex: 0 0 auto;
   min-width: 0;
 }
-/* 耗时按 ch 预留宽度：配合固定一位小数与 tabular-nums，秒数变化时右侧读数不移位。
-   5.5ch 容纳到「999.9s」（实测 5.2ch）；按「99.9s」预留时，满 100 秒后右侧读数右移约 0.7ch。 */
+/* 耗时预留宽度：配合 tabular-nums 与两位的分、秒，一小时以内秒数变化时右侧读数不移位。
+   4 个数字加「分」「秒」两个汉字，汉字各按一个字宽（1em）计；满一小时后该项变宽一次。 */
 .run-elapsed {
-  min-width: 5.5ch;
+  min-width: calc(4ch + 2em);
 }
 .run-cost {
   color: var(--text-secondary);
@@ -1171,17 +1010,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--warning);
-}
-
-/* 关闭动效时不显示闪烁：五格保持半透明，仍表示本轮正在运行。 */
-@media (prefers-reduced-motion: reduce) {
-  .run-galaxy > span,
-  .run-galaxy > span::before {
-    animation: none;
-  }
-  .run-galaxy > span {
-    opacity: 0.5;
-  }
 }
 
 /* ── 编排图卡 ──

@@ -1,7 +1,7 @@
 import type { SubagentKind } from '@qywork/core'
 import { SUBAGENT_KIND_LABEL, SUBAGENT_NODE_ID } from '@qywork/core'
 import { createMemo, createSignal, For, Index, onCleanup, Show } from 'solid-js'
-import { delegateGraph, firstLine, type GraphNode } from '../../../lib/step-view.ts'
+import { delegateGraph, elapsedText, firstLine, type GraphNode } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { openCliTab, openConversationTab } from '../../../lib/store/ui.ts'
 import {
@@ -310,7 +310,7 @@ export function DelegateCard(props: { item: TranscriptItem }) {
                             <span class="wf-node-task">{n.task}</span>
                           </Show>
                           <Show when={st()?.durationMs}>
-                            {(ms) => <span class="wf-node-time">{(ms() / 1000).toFixed(1)}s</span>}
+                            {(ms) => <span class="wf-node-time">{elapsedText(ms() / 1000)}</span>}
                           </Show>
                         </span>
                       </button>

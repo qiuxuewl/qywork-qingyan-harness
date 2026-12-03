@@ -1,5 +1,5 @@
 import type { JSX } from 'solid-js'
-import { createComputed, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
+import { createComputed, createMemo, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { delegationStatus } from '../lib/render-items.ts'
 import { createHeld } from '../lib/resource.ts'
 import {
@@ -54,6 +54,17 @@ export function ConversationStream(props: {
     ),
   )
   onCleanup(() => cancelAnimationFrame(settleFrame))
+  /*
+   * 主会话流的滚动条槽宽写在 `.main` 上，输入区按它内缩（`composer.css` 的 `.composer-wrap`），
+   * 输入框与正文的外沿因此对齐。槽在两侧各一道（`scrollbar-gutter: stable both-edges`），
+   * 宽度取决于引擎与系统，只能测量：滚动容器的外宽减去内容区宽度即两道槽之和。
+   */
+  onMount(() => {
+    const scroller = follow.scroller()
+    if (!main() || !scroller?.parentElement) return
+    const gutter = (scroller.offsetWidth - scroller.clientWidth) / 2
+    scroller.parentElement.style.setProperty('--transcript-gutter', `${gutter}px`)
+  })
   const background = createMemo(() =>
     props.live() && props.closed() ? delegationStatus(props.items) : null,
   )

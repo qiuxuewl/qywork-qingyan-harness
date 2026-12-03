@@ -36,6 +36,21 @@ export function compact(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`
 }
 
+/**
+ * 耗时的写法：整秒，按小时、分、秒分段，不带小数。不足一分钟只写秒，不足一小时不写小时。
+ * 有更高一段时分与秒补足两位：计时逐秒变化时，该项的宽度只在进位到分或小时的一刻改变。
+ * 不足一秒的部分舍去，与逐秒递增的计时读数一致。
+ */
+export function elapsedText(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const two = (n: number) => String(n).padStart(2, '0')
+  if (hours > 0) return `${hours}小时${two(minutes)}分${two(total % 60)}秒`
+  if (minutes > 0) return `${minutes}分${two(total % 60)}秒`
+  return `${total}秒`
+}
+
 /** 命中率需要的字段。写成结构类型而不是 import `RunUsage`：单元测试须能直接传入数据。 */
 interface UsageLike {
   inputTokens: number
