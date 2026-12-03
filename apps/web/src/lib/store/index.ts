@@ -38,6 +38,7 @@ export {
   type TeamRoleRow,
 } from './actions.ts'
 export { fontScale, initFontScale } from './appearance/font-scale.ts'
+export { bindFontZoom } from './appearance/font-zoom.ts'
 export {
   currentPersonalization,
   editPersonalization,

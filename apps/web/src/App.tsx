@@ -45,6 +45,7 @@ import { observeClientErrors, report } from './lib/store/client-log.ts'
 import { cloudState, refreshCloudState } from './lib/store/cloud.ts'
 import {
   accountOpen,
+  bindFontZoom,
   canvasPickerOpen,
   client,
   closePanel,
@@ -272,6 +273,7 @@ export function App() {
     onCleanup(stopUpdates)
     onCleanup(observePersonalization())
     onCleanup(observePreferences())
+    onCleanup(bindFontZoom())
     onCleanup(observeModelCatalog())
     onCleanup(observeClientErrors())
     // 宠物只显示在桌面外壳的宠物窗口中；其他端不推导，避免每次会话转为空闲时都读取一次轮次。
