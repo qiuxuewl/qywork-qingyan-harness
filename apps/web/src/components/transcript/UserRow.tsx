@@ -1,10 +1,19 @@
-import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js'
-import { fontScale, type TranscriptItem } from '../../lib/store/index.ts'
+import { createSignal, createUniqueId, For, onCleanup, onMount, Show, useContext } from 'solid-js'
+import {
+  fontScale,
+  forkAt,
+  isRunning,
+  isTurnMessage,
+  setPendingRewind,
+  type TranscriptItem,
+} from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
-import { IconChevron } from '../Icons.tsx'
+import { IconBranch, IconChevron, IconPencil } from '../Icons.tsx'
+import { MainStream } from './stream-context.ts'
 
 /** 用户消息行。 */
 export function UserRow(props: { id: string; item: TranscriptItem }) {
+  const inMain = useContext(MainStream)
   // `data-turn` 供会话索引按 id 找到该行。
   return (
     <div class="row user" data-turn={props.id}>
@@ -24,6 +33,29 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
         </Show>
         <Show when={props.item.text}>
           <UserBubble text={props.item.text} />
+        </Show>
+        {/* 撤回与分叉只对主会话中发起一轮的消息提供，会话执行期间不提供：两者都改写该会话的轮次记录。 */}
+        <Show when={inMain && isTurnMessage(props.id) && !isRunning()}>
+          <div class="user-actions">
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="撤回并编辑"
+              data-tip="撤回并编辑"
+              onClick={() => setPendingRewind(props.id)}
+            >
+              <IconPencil size={13} />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="从此处分叉"
+              data-tip="从此处分叉"
+              onClick={() => void forkAt(props.id)}
+            >
+              <IconBranch size={13} />
+            </button>
+          </div>
         </Show>
       </div>
     </div>

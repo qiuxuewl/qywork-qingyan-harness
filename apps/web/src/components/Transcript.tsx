@@ -5,16 +5,21 @@ import { createHeld } from '../lib/resource.ts'
 import {
   conversationRunClosed,
   isConversationRunning,
+  pendingRewind,
+  rewindTo,
+  setPendingRewind,
   state,
   type TranscriptItem,
   transcript,
   viewOf,
 } from '../lib/store/index.ts'
+import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ConversationIndex } from './ConversationIndex.tsx'
 import { NoticeCard } from './NoticeCard.tsx'
 import { ConversationHistoryBoundary } from './transcript/ConversationHistoryBoundary.tsx'
 import { createConversationScroll } from './transcript/conversation-scroll.ts'
 import { LiveRunBar } from './transcript/status/LiveRunBar.tsx'
+import { MainStream } from './transcript/stream-context.ts'
 import { TranscriptRows } from './transcript/TranscriptRows.tsx'
 
 /**
@@ -95,13 +100,15 @@ export function ConversationStream(props: {
               />
             )}
           </Show>
-          <TranscriptRows
-            items={props.items}
-            live={props.live}
-            generatingToolCall={() =>
-              props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
-            }
-          />
+          <MainStream.Provider value={main()}>
+            <TranscriptRows
+              items={props.items}
+              live={props.live}
+              generatingToolCall={() =>
+                props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
+              }
+            />
+          </MainStream.Provider>
           {props.trailing}
           {/* 本轮用量显示在收尾条中，后台任务只显示节点进度。 */}
           <Show when={background()}>
@@ -119,6 +126,20 @@ export function ConversationStream(props: {
           items={props.items}
           scroller={follow.scroller}
           onJump={(id) => void follow.reveal(id)}
+        />
+        {/* 撤回的确认框位于滚动容器之外：各行带有 `content-visibility`，固定定位的浮层在行内以该行为包含块并被裁切。 */}
+        <ConfirmDialog
+          open={pendingRewind() !== null}
+          title="撤回到这条消息？"
+          message="这条消息及其后的全部内容将被删除，已写入的文件不会还原。"
+          confirmLabel="撤回"
+          danger
+          onConfirm={() => {
+            const id = pendingRewind()
+            setPendingRewind(null)
+            if (id) void rewindTo(id)
+          }}
+          onCancel={() => setPendingRewind(null)}
         />
       </Show>
     </>

@@ -6,7 +6,7 @@
  */
 
 import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
-import { batch } from 'solid-js'
+import { batch, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
@@ -24,7 +24,7 @@ import {
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
-import { setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
+import { setComposerSeed, setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 import { syncViews } from './views/subscription.ts'
 
@@ -486,6 +486,68 @@ export async function newConversation(): Promise<void> {
   )
   setState('conversations', (c) => [conversation, ...c])
   await selectConversation(conversation.id)
+}
+
+/**
+ * 只有发起一轮的用户消息可以作为撤回或分叉的位置：它是账本 `messages` 表中的一行，id 以 `ms_` 开头。
+ * 运行中途追加的输入是该轮的一个步骤；尚未得到服务端确认的消息使用本机生成的 id。两者都不是一轮的边界。
+ */
+export function isTurnMessage(id: string): boolean {
+  return id.startsWith('ms_')
+}
+
+/**
+ * 等待确认的撤回（消息 id），没有时为 null。确认框由会话流渲染在各行之外：各行带有 `content-visibility`，
+ * 行内固定定位的浮层以该行为包含块并被裁切。
+ */
+export const [pendingRewind, setPendingRewind] = createSignal<string | null>(null)
+
+/** 撤回或分叉失败时写入当前会话的错误，与打开会话失败的显示位置相同。 */
+function reportEditFailure(id: string, action: string, error: unknown): void {
+  setState('views', id, 'error', {
+    code: 'internal_error',
+    message: `${action}失败：${error instanceof ApiError ? error.message : error instanceof Error ? error.message : String(error)}`,
+  })
+}
+
+/**
+ * 撤回到一条用户消息之前：服务端删除该消息与其后的全部记录，被撤回的正文放回输入框。
+ *
+ * 重新读取之前先清空视图中的条目：历史加载按 id 合并已有条目，不清空时被撤回的条目仍留在会话流中。
+ */
+export async function rewindTo(messageId: string): Promise<void> {
+  const id = state.activeConversation
+  if (!id) return
+  try {
+    const res = await client.api<{ message: { content: string } }>(
+      `/api/conversations/${encodeURIComponent(id)}/rewind`,
+      { method: 'POST', body: JSON.stringify({ messageId }) },
+    )
+    setState('views', id, 'transcript', [])
+    await reloadActiveConversation()
+    if (res.message.content) setComposerSeed(res.message.content)
+  } catch (e) {
+    reportEditFailure(id, '撤回', e)
+  }
+}
+
+/** 截至一条用户消息分叉：服务端复制到一条新会话，随后切换到它。原会话不变。 */
+export async function forkAt(messageId: string): Promise<void> {
+  const id = state.activeConversation
+  if (!id) return
+  try {
+    const { conversation } = await client.api<{ conversation: ConversationSummary }>(
+      `/api/conversations/${encodeURIComponent(id)}/fork`,
+      { method: 'POST', body: JSON.stringify({ messageId }) },
+    )
+    // 服务端同时广播了 `conversation.created`，该事件先到达时列表中已有这条会话。
+    setState('conversations', (list) =>
+      list.some((c) => c.id === conversation.id) ? list : [conversation, ...list],
+    )
+    await selectConversation(conversation.id)
+  } catch (e) {
+    reportEditFailure(id, '分叉', e)
+  }
 }
 
 /**

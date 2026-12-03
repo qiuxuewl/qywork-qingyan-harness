@@ -1,6 +1,6 @@
 /** 模型目录、会话、消息与 run 的接口，前端首屏所需的数据均由此提供。 */
 
-import { rm } from 'node:fs/promises'
+import { cp, rm } from 'node:fs/promises'
 import { relative } from 'node:path'
 import type { MediaOperation, MediaParamSpec, ModelSpec } from '@qywork/ai'
 import {
@@ -60,6 +60,7 @@ import {
   createConversation,
   currentGoal,
   deleteConversation,
+  forkConversation,
   getConversation,
   getConversationStep,
   getWorkspace,
@@ -71,6 +72,7 @@ import {
   listProviderRequests,
   listRuns,
   requestWithPrevious,
+  rewindConversation,
   setConversationTitle,
   usageEntries,
   usageTotals,
@@ -521,6 +523,68 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     // 已归档的会话返回 false。此处按成功处理：用户要求的终态（不在列表中）已经成立。
     archiveConversation(d.store, id)
     return json({ ok: true })
+  }
+
+  /*
+   * 撤回到一条用户消息之前，或截至一条用户消息分叉出一条新会话（`store` 的 `repos/history-edit.ts`）。
+   *
+   * 运行中的会话返回 409：两者都读取并改写轮次与步骤，运行中的轮次仍在向这些行写入。子会话不支持：
+   * 它的历史由派发它的会话决定。
+   *
+   * 撤回是硬删除。被撤回的消息在响应中返回，由界面放回输入框；它的附件文件保留在会话的附件目录中，
+   * 重新发送时仍可引用。分叉把附件目录复制到新会话名下：两条会话各自删除时互不影响。
+   */
+  const editMatch = /^\/api\/conversations\/([^/]+)\/(rewind|fork)$/.exec(p)
+  if (editMatch && req.method === 'POST') {
+    const id = editMatch[1] as ConversationId
+    const conversation = getConversation(d.store, id)
+    if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
+    if (d.runs.isBusy(id)) return json({ error: '该会话正在执行，请先中断' }, 409)
+    const body = (await req.json().catch(() => ({}))) as { messageId?: unknown }
+    const messageId =
+      typeof body.messageId === 'string' && body.messageId ? (body.messageId as MessageId) : null
+
+    if (editMatch[2] === 'rewind') {
+      if (!messageId) return json({ error: '缺少 messageId' }, 422)
+      const message = rewindConversation(d.store, id, messageId)
+      if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
+      try {
+        d.collectGarbage()
+      } catch {
+        // 正文回收失败不改变结果：记录已从账本中删除，未回收的空间在下次启动或下次删除时回收。
+      }
+      const updated = getConversation(d.store, id) ?? conversation
+      d.bus.publish(
+        {
+          type: 'conversation.updated',
+          conversationId: id,
+          provider: updated.provider,
+          model: updated.model,
+          title: updated.title,
+          mode: updated.mode,
+          updatedAt: updated.updatedAt,
+        },
+        id,
+      )
+      return json({
+        ok: true,
+        message: { content: message.content, attachments: message.attachments },
+      })
+    }
+
+    // 标题为空的会话在侧栏中显示为「新对话」，分叉沿用这一名称。
+    const fork = forkConversation(
+      d.store,
+      id,
+      messageId,
+      `${conversation.title || '新对话'}（分叉）`,
+    )
+    if (!fork) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    // 原会话没有附件目录时复制失败，新会话同样没有附件。
+    await cp(attachmentsDirOf(id), attachmentsDirOf(fork.id), { recursive: true }).catch(() => {})
+    d.bus.publish({ type: 'conversation.created', conversation: conversationSummary(fork) })
+    return json({ conversation: conversationSummary(fork) })
   }
 
   const oneMatch = /^\/api\/conversations\/([^/]+)$/.exec(p)
