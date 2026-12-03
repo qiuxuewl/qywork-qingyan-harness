@@ -41,9 +41,13 @@ import { IconChevron } from './Icons.tsx'
 /** 当前展开的二级面板。 */
 type Sub = 'model' | 'effort'
 
+/** 可选型号达到该数量时，型号面板显示搜索框；少于该数量时一屏即可看全。 */
+const SEARCH_FROM = 10
+
 export function ModelPicker() {
   const [open, setOpen] = createSignal(false)
   const [sub, setSub] = createSignal<Sub | null>(null)
+  const [query, setQuery] = createSignal('')
 
   /**
    * 挂载时即获取目录，**不等到点开**。
@@ -56,9 +60,13 @@ export function ModelPicker() {
   const close = () => {
     setOpen(false)
     setSub(null)
+    setQuery('')
   }
   const toggle = () => (open() ? close() : setOpen(true))
-  const flip = (s: Sub) => setSub((cur) => (cur === s ? null : s))
+  const flip = (s: Sub) => {
+    setQuery('')
+    setSub((cur) => (cur === s ? null : s))
+  }
 
   /**
    * 点击外部时收起。
@@ -106,6 +114,30 @@ export function ModelPicker() {
     return mine
       ? [...all.filter((p) => p.name === mine), ...all.filter((p) => p.name !== mine)]
       : all
+  }
+
+  /**
+   * 型号搜索：搜索词按空白分为若干段，显示名称或型号 id 须包含每一段，不区分大小写；没有匹配型号的接口不显示。
+   * 只在可选型号达到 `SEARCH_FROM` 个时提供。
+   */
+  const searchable = () => groups().reduce((n, p) => n + p.models.length, 0) >= SEARCH_FROM
+  const shown = () => {
+    const terms = query().toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) return groups()
+    return groups()
+      .map((p) => ({
+        ...p,
+        models: p.models.filter((m) => {
+          const text = `${m.label} ${m.id}`.toLowerCase()
+          return terms.every((term) => text.includes(term))
+        }),
+      }))
+      .filter((p) => p.models.length > 0)
+  }
+  const pick = (provider: string, id: string) => {
+    setModel(provider, id)
+    setQuery('')
+    setSub(null)
   }
 
   const isLive = (provider: string, id: string) => {
@@ -178,11 +210,11 @@ export function ModelPicker() {
           </Show>
 
           <Show when={sub() === 'model'}>
-            <div class="model-sub" role="listbox">
+            <div class="model-sub" classList={{ searchable: searchable() }} role="listbox">
               <Show when={modelCatalogError()}>
                 <div class="model-menu-error">{modelCatalogError()}</div>
               </Show>
-              <For each={groups()}>
+              <For each={shown()}>
                 {(p) => (
                   <>
                     {/* 接口名即分组名。它由用户自行命名，比协议名更有辨识度。
@@ -198,10 +230,7 @@ export function ModelPicker() {
                           type="button"
                           role="option"
                           aria-selected={isLive(p.name, m.id)}
-                          onClick={() => {
-                            setModel(p.name, m.id)
-                            setSub(null)
-                          }}
+                          onClick={() => pick(p.name, m.id)}
                         >
                           <span class="model-name truncate">{m.label}</span>
                           {/* 标出内置目录中没有的模型：它没有计价与能力信息，
@@ -218,6 +247,26 @@ export function ModelPicker() {
               {/* 未配置任何模型时选择器没有可选项。此处说明配置位置，不显示空框。 */}
               <Show when={modelCatalog() && groups().every((p) => p.models.length === 0)}>
                 <div class="model-menu-error">尚未配置模型，请在设置的「模型」中为接口添加模型</div>
+              </Show>
+              {/* 搜索框位于面板底部：面板贴底向上展开，列表变短时上沿移动，下沿不动，输入框的位置不变（B9）。 */}
+              <Show when={searchable()}>
+                <input
+                  class="model-search"
+                  type="search"
+                  aria-label="搜索模型"
+                  placeholder="搜索模型"
+                  spellcheck={false}
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  value={query()}
+                  onInput={(e) => setQuery(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    // 回车选用第一个匹配的型号。
+                    if (e.key !== 'Enter') return
+                    const first = shown()[0]
+                    const model = first?.models[0]
+                    if (first && model) pick(first.name, model.id)
+                  }}
+                />
               </Show>
             </div>
           </Show>

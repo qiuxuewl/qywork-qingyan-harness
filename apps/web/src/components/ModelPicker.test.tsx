@@ -130,6 +130,95 @@ test('不支持时隐藏；支持时只显示并保存真实强度档位', async
   }
 })
 
+/** 原始失败形状：接口上添加了数十个型号后，型号面板只能逐行滚动查找。 */
+test('型号较多时型号面板带搜索框：按名称过滤，没有匹配的接口不显示，回车选用第一个；型号少时没有搜索框', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../lib/store/index.ts')
+  const { ModelPicker } = await import('./ModelPicker.tsx')
+  const originalApi = store.client.api
+  const row = (id: string) => ({
+    id,
+    label: id,
+    effortLevels: [],
+    effort: null,
+    currency: 'USD',
+    vision: null,
+    video: false,
+    known: false,
+  })
+  const many = Array.from({ length: 9 }, (_, i) => row(`cn:model-${i}`))
+  const catalog = {
+    active: { provider: 'a', model: 'cn:model-0' },
+    library: [],
+    providers: [
+      { name: 'a', models: many },
+      { name: 'b', models: [row('global:deepseek-flash')] },
+    ],
+  }
+  // 切换型号经连接发出 `conversation.setModel`，显示等服务端广播后才更新；此处只记录发出的消息。
+  const originalSend = store.client.send
+  const sent: unknown[] = []
+  store.client.send = ((message: unknown) => void sent.push(message)) as typeof store.client.send
+  store.client.api = async <T,>(path: string) => {
+    if (path === '/api/models') return catalog as T
+    throw new Error(`unexpected ${path}`)
+  }
+  store.setState({
+    activeConversation: 'cv',
+    conversations: [{ id: 'cv', provider: 'a', model: 'cn:model-0' } as never],
+    busyConversations: [],
+    views: {},
+  })
+  await store.reloadModelCatalog()
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModelPicker />, host as unknown as HTMLElement)
+  const items = () =>
+    Array.from(
+      host.querySelectorAll<HTMLButtonElement>('.model-sub .model-item'),
+      (b) => b.querySelector('.model-name')?.textContent,
+    )
+  const groups = () =>
+    Array.from(host.querySelectorAll('.model-sub .model-group-name'), (e) => e.textContent)
+  try {
+    click(host.querySelector('.mode-chip') as HTMLButtonElement)
+    click(host.querySelector('.model-entry') as HTMLButtonElement)
+    const search = host.querySelector<HTMLInputElement>('.model-search')!
+    expect(search).not.toBeNull()
+    expect(items()).toHaveLength(10)
+
+    search.value = 'DEEPSEEK global'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(items()).toEqual(['global:deepseek-flash'])
+    expect(groups()).toEqual(['b'])
+
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    // 选用后型号面板收起。
+    expect(host.querySelector('.model-sub')).toBeNull()
+    expect(sent).toEqual([
+      {
+        type: 'conversation.setModel',
+        conversationId: 'cv',
+        provider: 'b',
+        model: 'global:deepseek-flash',
+      },
+    ])
+
+    // 可选型号少于 10 个时没有搜索框。
+    catalog.providers[0]!.models = many.slice(0, 3)
+    await store.reloadModelCatalog()
+    click(host.querySelector('.model-entry') as HTMLButtonElement)
+    expect(host.querySelector('.model-search')).toBeNull()
+    expect(items()).toHaveLength(4)
+  } finally {
+    dispose()
+    store.client.api = originalApi
+    store.client.send = originalSend
+    host.remove()
+  }
+})
+
 test('未配置任何模型时 chip 显示「选择模型」，模型面板给出前往设置的引导', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../lib/store/index.ts')

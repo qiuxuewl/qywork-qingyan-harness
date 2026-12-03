@@ -474,6 +474,26 @@
   background: var(--bg-raised);
   box-shadow: var(--shadow-lg);
 }
+/* 带搜索框的型号面板宽度固定：按最长选项收紧的宽度会随搜索结果变化。 */
+.model-sub.searchable {
+  width: 240px;
+}
+/* 型号面板的搜索框，贴在面板底部：面板贴底向上展开，列表变短时下沿不动。
+   列表滚动时输入框保持可见；阴影遮住输入框与面板下沿之间的内边距，滚动的行不从该处露出。 */
+.model-search {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--bg-app);
+  box-shadow: 0 var(--s-1) 0 var(--bg-raised);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
 /* 接口名作为分组标题。选择器的第一层是接口而不是模型：凭证与端点属于接口，
    切换模型实质上是切换接口与模型。 */
 .model-group-name {
