@@ -38,6 +38,13 @@ import {
   reportConfigWriteError,
 } from './configStore.ts'
 import { DefaultToggle, withoutActive, withoutMediaDefault } from './DefaultToggle.tsx'
+import {
+  declaresEffort,
+  effortCandidate,
+  overrideKey,
+  withDeclaredEffort,
+  withoutDeclaredEffort,
+} from './effort-declare.ts'
 import { LoadState } from './LoadState.tsx'
 import { MEDIA_KIND_LABEL, ModelLibrary } from './ModelLibrary.tsx'
 import { ProviderTabs } from './ProviderTabs.tsx'
@@ -492,6 +499,12 @@ export function ModelSettings() {
                               ?.providers.find((v) => v.name === name())
                               ?.models.find((m) => m.id === id)?.chatToolSchema
                           const check = () => p().models[id]?.transport?.toolCalls
+                          const key = () => overrideKey(id, p().models[id]?.kind ?? p().kind)
+                          const declared = () => declaresEffort(c(), key())
+                          const candidate = () => {
+                            const r = result()
+                            return r && 'outcome' in r ? effortCandidate(r.outcome) : null
+                          }
                           return (
                             <div class="model-row" classList={{ active: isDefault() }}>
                               <div class="model-row-main">
@@ -530,6 +543,39 @@ export function ModelSettings() {
                                       )}
                                     />
                                   )}
+                                </Show>
+                                {/* 检测未确认时由用户决定是否使用候选档位；声明后可在模型选择器中选择推理等级。 */}
+                                <Show when={!declared() && candidate()}>
+                                  {(found) => (
+                                    <button
+                                      class="btn-ghost sm"
+                                      type="button"
+                                      disabled={configBusy()}
+                                      data-tip={`接口未拒绝非法档位，无法确认档位是否生效。启用：${found().effortLevels.join(' / ')}`}
+                                      onClick={() => {
+                                        const at = key()
+                                        const value = found()
+                                        void replaceConfig((cur) =>
+                                          withDeclaredEffort(cur, at, value),
+                                        )
+                                      }}
+                                    >
+                                      启用档位
+                                    </button>
+                                  )}
+                                </Show>
+                                <Show when={declared()}>
+                                  <button
+                                    class="btn-ghost sm"
+                                    type="button"
+                                    disabled={configBusy()}
+                                    onClick={() => {
+                                      const at = key()
+                                      void replaceConfig((cur) => withoutDeclaredEffort(cur, at))
+                                    }}
+                                  >
+                                    停用档位
+                                  </button>
                                 </Show>
                                 <button
                                   class="btn-ghost sm"
