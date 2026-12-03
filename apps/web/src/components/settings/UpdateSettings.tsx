@@ -31,14 +31,8 @@ export function UpdateSettings() {
                 <span>{MODES[value().mode]}</span>
               </div>
             </div>
-            <Show
-              when={value().mode !== 'manual'}
-              fallback={
-                <a class="app-update-notes-link" href="https://qywork.io/#download">
-                  下载新版本
-                </a>
-              }
-            >
+            {/* 手动更新的构建（本地打包，没有更新公钥）不检查更新，也不提供下载入口：本仓库独立使用，新版本由本地重新打包安装。 */}
+            <Show when={value().mode !== 'manual'}>
               <div class="setting-rows">
                 <label class="setting-row">
                   <span class="setting-row-label">自动检查更新</span>
