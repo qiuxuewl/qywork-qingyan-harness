@@ -40,6 +40,7 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
   const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set())
   const [bases, setBases] = createSignal<Record<string, string>>({})
   const [categories, setCategories] = createSignal<Record<string, Category>>({})
+  const [query, setQuery] = createSignal('')
   let open = true
 
   const owner = () => config()?.providers[props.provider]
@@ -56,11 +57,23 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
     (result()?.models ?? []).map((m) =>
       withBase(classified(m.id) ?? m, bases()[m.id], media(), owner()?.baseUrl),
     )
+  /**
+   * 搜索：搜索词按空白分为若干段，型号名称须包含每一段，不区分大小写。只决定显示哪些行与页签上的数量；
+   * 页签的有无与已勾选的型号按全部型号计算，输入过程中页签不增减，被过滤掉的勾选仍会添加。
+   */
+  const matched = () => {
+    const terms = query().toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) return models()
+    return models().filter((m) => {
+      const id = m.id.toLowerCase()
+      return terms.every((term) => id.includes(term))
+    })
+  }
   const tabs = () =>
     ([...CATEGORIES, 'unknown'] as const).filter((o) => models().some((m) => m.output === o))
   // 最后一个型号改选其他类别的对应型号后，该页签不再存在，显示第一个页签。
   const current = () => (tabs().includes(tab()) ? tab() : (tabs()[0] ?? 'chat'))
-  const rows = () => models().filter((m) => m.output === current())
+  const rows = () => matched().filter((m) => m.output === current())
   /**
    * 对应型号的可选项，按拉取结果中的类别（未知型号按选定的类别）确定，改选后移到其他页签的型号仍可改回。
    * 对话型号：模型库中的内置型号按模型库的厂商顺序排列，其后是生成目录，可改为生成类别。
@@ -146,10 +159,20 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
               type="button"
               onClick={() => setTab(o)}
             >
-              {TAB_LABEL[o]} {models().filter((m) => m.output === o).length}
+              {TAB_LABEL[o]} {matched().filter((m) => m.output === o).length}
             </button>
           )}
         </For>
+        <input
+          class="pull-search"
+          type="search"
+          aria-label="搜索型号"
+          placeholder="搜索型号"
+          spellcheck={false}
+          autofocus
+          value={query()}
+          onInput={(e) => setQuery(e.currentTarget.value)}
+        />
       </div>
       <section class="pull-list" aria-busy={!result() && !error()}>
         <Show

@@ -676,6 +676,71 @@ test('拉取模型：未知型号的类别下拉框初始为占位项，选定�
   }
 })
 
+/** 原始失败形状：接口上有数十个型号时只能逐行滚动查找。 */
+test('拉取模型：搜索框按型号名称过滤行，页签上的数量随之变化；被过滤掉的勾选保留，清空后恢复全部', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../../lib/store/index.ts')
+  const { reloadConfig } = await import('./configStore.ts')
+  const { ModelSettings } = await import('./ModelSettings.tsx')
+  const state = { stored: relayConfig() }
+  relayApi(store, state, {
+    source: 'models',
+    models: [
+      { id: 'cn:glm-5.1', output: 'chat', known: false },
+      { id: 'cn:deepseek-v4.1-flash', output: 'chat', known: false },
+      { id: 'global:deepseek-v4.1-flash', output: 'chat', known: false },
+    ],
+  })
+  await reloadConfig()
+  await store.reloadModelCatalog()
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModelSettings />, host as unknown as HTMLElement)
+  try {
+    fire(
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-chip')).find(
+        (b) => b.textContent === 'relay',
+      )!,
+      'click',
+    )
+    fire(host.querySelector<HTMLButtonElement>('.pull-open')!, 'click')
+    expect(await until(() => !!document.querySelector('.pull-dialog .pull-row'))).toBe(true)
+    const dialog = document.querySelector<HTMLElement>('.pull-dialog')!
+    const ids = () => Array.from(dialog.querySelectorAll('.pull-id'), (e) => e.textContent)
+    const tabs = () =>
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('.lib-tab'), (b) => b.textContent)
+    const search = dialog.querySelector<HTMLInputElement>('.pull-search')!
+    const type = (value: string) => {
+      search.value = value
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    expect(ids()).toHaveLength(3)
+    expect(tabs()).toEqual(['对话 3'])
+
+    // 勾选一个随后被过滤掉的型号。
+    fire(dialog.querySelector<HTMLInputElement>('.pull-row input[type="checkbox"]')!, 'click')
+
+    // 多个词都须包含，不区分大小写。
+    type('DeepSeek  global')
+    expect(ids()).toEqual(['global:deepseek-v4.1-flash'])
+    expect(tabs()).toEqual(['对话 1'])
+
+    // 没有匹配时页签仍在，列表为空。
+    type('不存在的型号')
+    expect(ids()).toEqual([])
+    expect(tabs()).toEqual(['对话 0'])
+
+    type('')
+    expect(ids()).toHaveLength(3)
+    const first = dialog.querySelector<HTMLInputElement>('.pull-row input[type="checkbox"]')!
+    expect(first.checked).toBe(true)
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
 test('模型库按类别分页签；生成类一张表，厂商是一列，参数由行末按钮展开到下一整行', async () => {
   const { render } = await import('solid-js/web')
   const { ModelLibrary } = await import('./ModelLibrary.tsx')
