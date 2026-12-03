@@ -64,6 +64,18 @@ const RESENDABLE_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * 模型以拒绝终止本次响应时的失败码。适配器把它作为 `done` 事件的终止原因给出，不抛出错误；`sendTurn` 在响应
+ * 接收完毕后把它转为该码的失败，经同一条重发路径处理：
+ *
+ * - 次数与其他可重发的失败共用本轮的额度（`resendLimitOf`），用尽后以该码结束本轮，不进入等待服务恢复。
+ * - 重发的是同一份请求，不改写任何内容。连续被拒说明拒绝与请求内容有关，重发不会改变结果。
+ */
+const MODEL_REFUSAL = 'model_refusal'
+
+/** 对端没有给出拒绝说明时的正文。 */
+const REFUSAL_MESSAGE = '模型出于安全策略拒绝了该请求'
+
+/**
  * 失败码是否属于暂时故障。摘要请求（`runtime/summarizer.ts`）与 art 卡片请求（`runtime/art.ts`）的重试
  * 与本轮内的重发使用同一个集合，不另立一份分类。
  */
@@ -80,6 +92,9 @@ export function transientErrorCode(code: string): boolean {
  * 只会在对端仍不可用时在数毫秒内用尽次数。
  */
 function resendBackoffMs(run: RunState, error: ProviderError, resends: number): number | undefined {
+  // 模型拒绝不属于暂时故障，不在 `RESENDABLE_CODES` 中（摘要与 art 请求不据此重试）；等待不改变结果，
+  // 子 agent 的轮次同样按重发退避，不按暂时故障的间隔表。
+  if (error.code === MODEL_REFUSAL) return resendDelay(resends, null)
   if (!RESENDABLE_CODES.has(error.code)) return undefined
   return run.input.transientResend
     ? transientRetryDelay(resends, error.retryAfterMs)
@@ -220,6 +235,9 @@ export async function* sendTurn(
   let rechecked = false
   for (;;) {
     turn.attemptThinking = []
+    // 终止原因按本次尝试记录：上一次尝试以拒绝终止后，重发的流未给出 `done` 时不沿用上一次的值。
+    turn.providerStop = 'end_turn'
+    turn.rawStop = ''
 
     // 同一轮的第 N 次发送。`uq_provider_run_turn` 依据它区分各次发送，重发因此不会覆盖
     // 上一次的记录行：两次发送都实际发生过，必须分开记录。**就地自增**，不要移到各个
@@ -280,8 +298,18 @@ export async function* sendTurn(
         ...attemptOf(run, resends),
         at: Date.now(),
       }
-      yield* consumeStream(host, run, turn, stream, probe, resends)
+      const refusal = yield* consumeStream(host, run, turn, stream, probe, resends)
+      // 以拒绝终止的响应同样记为完成：对端可用，等待服务恢复的轮次据此提前结束等待。
       release('completed')
+      if (refusal !== null && !input.signal.aborted) {
+        throw new ProviderError({
+          code: MODEL_REFUSAL,
+          message: refusal,
+          provider: adapter.kind,
+          ...(turn.turnUsage ? { usage: turn.turnUsage } : {}),
+          rejected: true,
+        })
+      }
       return 'received'
     } catch (err) {
       release?.(concurrencyRejected(err) ? 'concurrency_rejected' : 'failed')
@@ -427,7 +455,7 @@ export async function* sendTurn(
        * 等待取 `RECOVERY_WAITS_MS` 并可被同一端点与模型上其他请求的成功提前结束（`waitForRecovery`）。
        * 不要在等待期间改发探测请求：对端可能接受小请求而仍拒绝真实请求，只有真实请求能确认本次能否成功。
        */
-      if (resends < limit + recoveryLimit) {
+      if (resends < (pe.code === MODEL_REFUSAL ? limit : limit + recoveryLimit)) {
         const recovering = resends >= limit
         const waitMs = recovering ? RECOVERY_WAITS_MS[resends - limit]! : backoffMs
         const counted = attemptOf(run, resends + 1)
@@ -693,7 +721,11 @@ function* settleRejectionNotices(
   }
 }
 
-/** 把一次尝试的 provider 事件合并到本轮状态并转换为界面事件。用户中止时提前返回。 */
+/**
+ * 把一次尝试的 provider 事件合并到本轮状态并转换为界面事件。用户中止时提前返回。
+ *
+ * 返回模型拒绝的说明；本次响应不是以拒绝终止时为 null。
+ */
 async function* consumeStream(
   host: LoopHost,
   run: RunState,
@@ -701,8 +733,9 @@ async function* consumeStream(
   stream: AsyncIterable<ProviderEvent>,
   probe: StreamProbe,
   resends: number,
-): AsyncGenerator<AgentEvent, void, unknown> {
+): AsyncGenerator<AgentEvent, string | null, unknown> {
   const { adapter, input, persist, usage } = run
+  let refusal: string | null = null
   for await (const ev of stream) {
     probe.lastEventAt = Date.now()
     // 非 2xx 不产生 `request_prepared` 之外的任何事件，收到其他事件即表示接口已接受本次请求。
@@ -812,13 +845,12 @@ async function* consumeStream(
       case 'done': {
         turn.providerStop = ev.stopReason
         turn.rawStop = ev.rawStopReason
-        if (ev.stopReason === 'refusal') {
-          turn.unusableNote = ev.refusal?.explanation ?? '模型出于安全策略拒绝了该请求'
-        }
+        if (ev.stopReason === 'refusal') refusal = ev.refusal?.explanation || REFUSAL_MESSAGE
         break
       }
       default:
         break
     }
   }
+  return refusal
 }

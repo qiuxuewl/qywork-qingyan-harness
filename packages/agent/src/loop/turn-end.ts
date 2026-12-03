@@ -244,7 +244,7 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
 }
 
 /**
- * 本轮响应不可用（模型拒答、上游没有处理全部输入），或本轮没有可执行的工具调用时：决定停机还是开始新的一轮。
+ * 本轮响应不可用（上游没有处理全部输入），或本轮没有可执行的工具调用时：决定停机还是开始新的一轮。
  *
  * 返回 `stop` 时 `run.stopReason`（及 `stopDetail`）已经设置。
  */

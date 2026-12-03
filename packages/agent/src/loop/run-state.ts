@@ -381,7 +381,8 @@ export class TurnState {
   /** provider 返回的原始终止原因，只写入账本，不参与判断。 */
   rawStop = ''
   /**
-   * 本轮响应不可用的原因：模型拒答（`attempt.ts`），或上游回报的输入量低于下限（`turn-end.ts` 的 `settleResponse`）。
+   * 本轮响应不可用的原因：上游回报的输入量低于下限（`turn-end.ts` 的 `settleResponse`）。
+   * 模型拒绝不经过本字段：它在 `attempt.ts` 中转为可重发的失败。
    * 非 null 时本轮的工具调用不执行，本轮以 provider_error 停止（`concludeWithoutTools`）。
    */
   unusableNote: string | null = null

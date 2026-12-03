@@ -338,6 +338,62 @@ describe('响应头之后连接被重置：原样重发，额度用尽后有终�
   }, 20_000)
 })
 
+describe('模型拒绝经真实适配器：接口以 content_filter 结束后原样重发', () => {
+  /** 覆盖适配器的终止原因归一与 `sendTurn` 的重发两段：只测其中一段时，另一段改名或改归类不会被发现。 */
+  test('第一次响应以 content_filter 结束，重发同一份请求后取得正文，run 正常完成', async () => {
+    const chunk = (choice: Record<string, unknown>): string =>
+      `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'deepseek-chat', choices: [{ index: 0, ...choice }] })}\n\n`
+    const bodies: string[] = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        bodies.push(await req.text())
+        const sse =
+          bodies.length === 1
+            ? chunk({ delta: {}, finish_reason: 'content_filter' })
+            : chunk({ delta: { content: '完成' } }) + chunk({ delta: {}, finish_reason: 'stop' })
+        return new Response(`${sse}data: [DONE]\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+    const events: AgentEvent[] = []
+    try {
+      const loop = new AgentLoop({
+        adapter: buildAdapter({
+          kind: 'openai_chat_completions',
+          model: 'deepseek-chat',
+          apiKey: 'sk-test',
+          baseUrl: `http://127.0.0.1:${server.port}/v1`,
+        }),
+        registry: new ToolRegistry(),
+        systemPrompt: 's',
+        makeToolContext: baseCtx,
+        persist: noopPersistence(),
+        sleep: async () => {},
+      })
+      for await (const ev of loop.run({
+        compactPercent: 80,
+        runId: 'rn_refusal' as never,
+        history: [{ role: 'user', content: '你好' }],
+        signal: new AbortController().signal,
+      }))
+        events.push(ev)
+    } finally {
+      await server.stop(true)
+    }
+
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toBe(bodies[0]!)
+    expect(events.filter((e) => e.type === 'run.retrying')).toHaveLength(1)
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    expect(events.flatMap((e) => (e.type === 'text.delta' ? [e.delta] : [])).join('')).toBe('完成')
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished).toMatchObject({ status: 'done', stopReason: 'completed' })
+  }, 20_000)
+})
+
 /**
  * 传输层接管响应体期间点击停止。
  *
@@ -811,6 +867,10 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       | 'rate-limit-no-header'
       | 'rate-limit-after-text'
       | 'quota'
+      | 'refuse'
+      | 'refuse-explained'
+      | 'refuse-after-text'
+      | 'refuse-after-thinking'
       | 'ok'
     )[],
   ): LlmAdapter & { requests: ChatRequest['messages'][] } {
@@ -923,6 +983,38 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
             provider: 'anthropic_messages',
             status: 429,
           })
+        }
+        if (
+          act === 'refuse' ||
+          act === 'refuse-explained' ||
+          act === 'refuse-after-text' ||
+          act === 'refuse-after-thinking'
+        ) {
+          // 拒绝不是错误：响应以 200 完整返回，用量照常回报，终止原因为 refusal。
+          if (act === 'refuse-after-text')
+            yield { type: 'text_delta', delta: '我先看看', at: Date.now() }
+          if (act === 'refuse-after-thinking')
+            yield { type: 'thinking_delta', delta: '失败那段思考', at: Date.now() }
+          yield {
+            type: 'usage',
+            usage: {
+              inputTokens: 10,
+              outputTokens: 0,
+              cachedTokens: null,
+              cacheWriteTokens: null,
+              reasoningTokens: 0,
+              source: 'provider',
+            },
+          }
+          yield {
+            type: 'done',
+            stopReason: 'refusal',
+            rawStopReason: 'refusal',
+            ...(act === 'refuse-explained'
+              ? { refusal: { category: null, explanation: '对端给出的拒绝说明' } }
+              : {}),
+          }
+          return
         }
         yield { type: 'text_delta', delta: '完成', at: Date.now() }
         yield { type: 'done', stopReason: 'end_turn', rawStopReason: '' }
@@ -1243,6 +1335,116 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(rec.diagnostics.at(-1)?.retry).toMatchObject({ decision: 'limit_exhausted', max: 3 })
     const err = events.find((e) => e.type === 'run.error')
     expect(err?.type === 'run.error' && err.message).toContain('已重发 3 次')
+  })
+
+  /*
+   * ── 模型以拒绝终止 ──
+   *
+   * 原始失败形状：模型对普通请求偶发地以 refusal 终止，本轮立即以 provider_unavailable 结束，用户只能手动重新发送。
+   */
+  test('模型拒绝：原样重发，第二次成功时视为无事发生', async () => {
+    const adapter = scriptedAdapter(['refuse', 'ok'])
+    const { rec, events } = await collect(adapter)
+
+    expect(rec.opened).toEqual([0, 1])
+    // 拒绝是对端的明确答复，记为 rejected；重发的是同一份请求。
+    expect(rec.settled[0]).toEqual({
+      status: 'rejected',
+      errorCode: 'model_refusal',
+      errorMessage: '模型出于安全策略拒绝了该请求',
+    })
+    expect(rec.settled[1]?.status).toBe('received')
+    expect(adapter.requests[1]).toEqual(adapter.requests[0])
+    expect(rec.diagnostics[0]?.retry).toMatchObject({
+      decision: 'resend',
+      attempt: 1,
+      max: RESEND_LIMIT,
+    })
+    expectBackoff(rec.diagnostics[0]?.retry.backoffMs, 0)
+    const retrying = events.find((e) => e.type === 'run.retrying')
+    expect(retrying?.type === 'run.retrying' && retrying.reason).toBe(
+      '模型出于安全策略拒绝了该请求',
+    )
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
+  })
+
+  test('模型连续拒绝：重发用尽后以 model_refusal 结束，不进入等待服务恢复', async () => {
+    const adapter = scriptedAdapter(Array(ALL_RESENDS + 1).fill('refuse'))
+    const { rec, events } = await collect(adapter)
+
+    expect(adapter.requests).toHaveLength(RESEND_LIMIT + 1)
+    expect(rec.diagnostics.map((d) => d.retry.decision)).toEqual([
+      ...Array(RESEND_LIMIT).fill('resend'),
+      'limit_exhausted',
+    ])
+    const err = events.find((e) => e.type === 'run.error')
+    expect(err).toMatchObject({
+      code: 'model_refusal',
+      message: `模型出于安全策略拒绝了该请求，已重发 ${RESEND_LIMIT} 次`,
+    })
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished).toMatchObject({ status: 'failed', stopReason: 'provider_error' })
+  })
+
+  test('对端给出拒绝说明时，请求行与报错使用该说明', async () => {
+    const { rec, events } = await collect(
+      scriptedAdapter(Array(RESEND_LIMIT + 1).fill('refuse-explained')),
+    )
+
+    expect(rec.settled[0]?.errorMessage).toBe('对端给出的拒绝说明')
+    const err = events.find((e) => e.type === 'run.error')
+    expect(err?.type === 'run.error' && err.message).toBe(
+      `对端给出的拒绝说明，已重发 ${RESEND_LIMIT} 次`,
+    )
+  })
+
+  test('拒绝之前的思考置为失败终态，重发后的响应不与它相接', async () => {
+    const { rec, events } = await collect(scriptedAdapter(['refuse-after-thinking', 'ok']))
+
+    expect(rec.failed).toEqual(rec.thinking)
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+  })
+
+  test('正文已显示后拒绝：携带正文继续发送，第二次成功时本轮正常结束', async () => {
+    const adapter = scriptedAdapter(['refuse-after-text', 'ok'])
+    const { events } = await collect(adapter)
+
+    const second = adapter.requests[1] ?? []
+    expect(second.some((m) => m.role === 'assistant' && m.content === '我先看看')).toBe(true)
+    expect(second.at(-1)?.content).toBe('上一条回复在此处中断，其后内容未送达。')
+    expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
+  })
+
+  test('子 agent 的轮次遇到拒绝：按重发退避等待，不按暂时故障的间隔表', async () => {
+    const { rec, events } = await collect(
+      scriptedAdapter(Array(RESEND_LIMIT + 1).fill('refuse')),
+      true,
+    )
+
+    // 子 agent 的重发上限为 3。
+    expect(rec.opened).toEqual([0, 1, 2, 3])
+    expect(backoffs).toHaveLength(3)
+    backoffs.forEach((ms, i) => {
+      expectBackoff(ms, i)
+    })
+    const err = events.find((e) => e.type === 'run.error')
+    expect(err).toMatchObject({ code: 'model_refusal' })
+  })
+
+  test('拒绝与断流交替出现时共用本轮的重发额度', async () => {
+    const adapter = scriptedAdapter(['break', 'refuse', 'break', 'refuse', 'break', 'refuse'])
+    const { events } = await collect(adapter)
+
+    // 第 6 次发送是第 5 次重发之后的结果：它以拒绝终止，额度已用尽，不再重发。
+    expect(adapter.requests).toHaveLength(RESEND_LIMIT + 1)
+    const err = events.find((e) => e.type === 'run.error')
+    expect(err?.type === 'run.error' && err.message).toBe(
+      `模型出于安全策略拒绝了该请求，已重发 ${RESEND_LIMIT} 次，此前的失败：连接被断开`,
+    )
   })
 
   /** 原始失败形状：前几次被第三方接口拒绝、最后一次为限流时，报错只写限流，派发方无从得知前几次的原因。 */

@@ -408,6 +408,14 @@ export type ErrorCode =
    * 「接口拒绝图片」移除图片后重发。同一份请求重发得到同一个拒绝，不在重发表中。
    */
   | 'skill_rejected'
+  /**
+   * 模型以拒绝终止了本次响应（各协议的 `refusal`、`content_filter` 与安全类结束原因）。正文是对端给出的说明，
+   * 对端未给出时为本地的分类说明。
+   *
+   * 与 `provider_unavailable` 分开：对端可用，响应已完整接收。同一请求重发可能得到正常响应，`agent` 在一轮之内
+   * 按重发上限重发；拒绝不是对端故障，用尽后不进入等待服务恢复。
+   */
+  | 'model_refusal'
   | 'provider_unavailable'
   | 'network_error'
   | 'tool_execution_failed'
