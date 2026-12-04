@@ -1656,6 +1656,8 @@ export type ProviderRetryDecision =
   | 'images_removed'
   /** 接口拒绝了包含视频的请求，视频改为指向抽帧的说明后重发。 */
   | 'videos_removed'
+  /** 接口以 400 / 422 拒绝了带推理等级的请求，去掉该字段后重发。 */
+  | 'effort_removed'
   | 'process_exit'
   | 'run_ended'
 

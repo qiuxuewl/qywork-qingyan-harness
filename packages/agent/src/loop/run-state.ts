@@ -140,6 +140,11 @@ export class RunState {
   /** 与 `carriedResends` 同时转入与清零：此前各次可重发失败的分类短语，用尽重发时写入报错。 */
   carriedCauses: string[] = []
   /**
+   * 本 run 是否已停止发送推理等级：带该字段的请求被接口以参数错误拒绝之后置为 true（`attempt.ts` 的 `removeEffort`），
+   * 之后不复位，请求装配不再携带它，模型使用自身的默认强度。只在本 run 内有效：是否排除该档位由检测写入配置。
+   */
+  effortRejected = false
+  /**
    * 本 run 是否已停止发送图片。初值来自 `RunInput.imagesRejected`；本 run 内请求因图片被接口拒绝时置为 true，
    * 之后不复位。请求物化（`mediaCapabilitiesOf`）与工具上下文（`tool-wave.ts` 的 `withStep`）都读取它。
    */

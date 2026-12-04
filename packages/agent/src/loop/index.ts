@@ -291,7 +291,7 @@ export class AgentLoop {
       messages,
       tools,
       maxOutputTokens: adapter.spec.maxOutputTokens,
-      ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.effort && !run.effortRejected ? { effort: input.effort } : {}),
       ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}),
       signal: input.signal,
     }

@@ -402,6 +402,12 @@ export async function* sendTurn(
         continue
       }
 
+      if (pe && rejectedForEffort(run, turn, pe)) {
+        removeEffort(host, run, turn)
+        recordDecision('effort_removed')
+        continue
+      }
+
       // 不在重发集合中的错误原样抛出：provider 已明确说明原因（参数错误、无权限、
       // 模型不存在），重发得到的是同一个拒绝。
       if (!pe) {
@@ -685,6 +691,35 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
   const seq = run.nextSeq()
   run.pushNotice(text, seq)
   run.pendingImagesNotice = { seq, text, toolCallIds }
+  turn.req = host.buildRequest(run)
+  turn.breakdown = breakdownOf(turn.req, run.density)
+}
+
+/**
+ * 被拒的请求是否按「接口不接受所选的推理等级」处理：provider 以 400 / 422 拒绝、本次请求带有推理等级、
+ * 本 run 尚未停止发送它。
+ *
+ * 档位默认提供全集（`ai` 的 `DEFAULT_EFFORT_LEVELS`），接口不接受其中某一档时以参数错误答复。
+ * 不按报错文字判断，理由同 `rejectedForImages`。判断有误时去掉档位后的重发仍被拒，`effortRejected` 已为 true，
+ * 按不可重发的错误结束本轮；媒体被拒的判定排在此前，含图片或视频的请求先按媒体处理。
+ */
+function rejectedForEffort(run: RunState, turn: TurnState, pe: ProviderError): boolean {
+  return (
+    pe.code === 'invalid_request' &&
+    (pe.status === 400 || pe.status === 422) &&
+    !run.effortRejected &&
+    turn.req.effort !== undefined
+  )
+}
+
+/**
+ * ── 接口不接受所选的推理等级：去掉该字段后重发一次 ──
+ *
+ * 本 run 随即停止发送推理等级，请求按同一装配重建。不写入执行事实：消息内容没有变化，模型无需得知；
+ * 用户在逐请求记录的重发裁决中看到「已去掉推理等级后重发」。
+ */
+function removeEffort(host: LoopHost, run: RunState, turn: TurnState): void {
+  run.effortRejected = true
   turn.req = host.buildRequest(run)
   turn.breakdown = breakdownOf(turn.req, run.density)
 }
