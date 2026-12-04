@@ -108,6 +108,46 @@
   flex-direction: column;
   height: 100%;
   padding-top: var(--safe-top);
+  /* 拖动手柄（`.sidebar-grip`）按它定位。不要把定位设在 `.sidebar-slot` 上：窄屏下该元素是 `position: fixed` 的抽屉。 */
+  position: relative;
+}
+
+/*
+ * 拖动右边沿调整左栏宽度，做法与右侧面板的 `.panel-grip` 相同：命中区 8px、跨在左栏与会话区的分界上，
+ * 悬停、聚焦或拖动时显示一条 2px 的线。只在宽屏显示：窄屏的左栏是抽屉，宽度取 `--drawer-w`。
+ */
+.sidebar-grip {
+  display: none;
+}
+@media (min-width: 821px) {
+  .sidebar-grip {
+    display: block;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -4px;
+    z-index: 20;
+    width: 8px;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .sidebar-grip::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+  }
+  .sidebar-grip:hover::after,
+  .sidebar-grip:focus-visible::after,
+  .sidebar-grip:active::after {
+    background: var(--accent);
+  }
 }
 
 /*

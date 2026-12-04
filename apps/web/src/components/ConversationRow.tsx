@@ -22,6 +22,8 @@ export function ConversationRow(props: {
   /** 该会话正在运行。列表中每一条都能判定，判据是 `state.busyConversations`。 */
   running: boolean
   onOpen: () => void
+  /** 改名、归档或删除成功之后调用。列表不取自 `state.conversations` 的调用方（左栏中的非当前项目）据此重新读取。 */
+  onChanged?: () => void
   onError?: (message: string) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -83,6 +85,7 @@ export function ConversationRow(props: {
     try {
       await fn()
       close()
+      props.onChanged?.()
     } catch (e) {
       close()
       props.onError?.(e instanceof Error ? e.message : String(e))

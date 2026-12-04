@@ -51,6 +51,29 @@ export async function loadConversations(): Promise<void> {
   await newConversation()
 }
 
+/**
+ * 读取指定项目的会话列表，不改变当前项目与 `state.conversations`。左栏展开非当前项目时使用。
+ * 路径中显式写入 `ws=`：`client.api` 不覆盖调用方写入的项目。
+ */
+export async function loadConversationsOf(workspaceId: string): Promise<ConversationSummary[]> {
+  const res = await client.api<{ conversations: ConversationSummary[] }>(
+    `/api/conversations?ws=${encodeURIComponent(workspaceId)}`,
+  )
+  return res.conversations
+}
+
+/**
+ * 打开另一个项目中的一条会话：把它记为本页在该项目中最后查看的会话，再切换到该项目。
+ * `activateWorkspace` 按该记录打开会话，不另写一条切换路径。
+ */
+export async function openConversationIn(
+  target: { id: string; rootPath: string; name: string },
+  conversationId: string,
+): Promise<void> {
+  writeSession(conversationKey(target.id), conversationId)
+  await activateWorkspace(target)
+}
+
 /** 当前会话的记录键，按项目区分：会话 id 只在所属项目的列表中有效。 */
 function conversationKey(wsId = workspace()?.id ?? ''): string {
   return `qywork.conversation:${wsId}`

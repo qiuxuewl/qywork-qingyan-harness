@@ -73,6 +73,7 @@ import {
   settingsPage,
   setWorkspace,
   sidebarCollapsed,
+  sidebarWidth,
   sidePanel,
   state,
   togglePanel,
@@ -311,7 +312,12 @@ export function App() {
       // tokens.css 中的定义只作为默认值，布局规则无需修改。
       // 此处不限制取值范围：窗口宽度不足时由网格自行收缩（`.app.with-panel` 的 minmax），
       // 在此再限制一次等于把布局规则复制进 JS，布局调整后两者会不一致。
-      style={{ '--panel-w': `${panelWidth()}px`, '--panel-min-w': `${PANEL_MIN}px` }}
+      // 左栏宽度同理，真源是 `sidebarWidth`；取值范围在 `resizeSidebar` 中限制，理由见 `SIDEBAR_MAX`。
+      style={{
+        '--panel-w': `${panelWidth()}px`,
+        '--panel-min-w': `${PANEL_MIN}px`,
+        '--sidebar-w': `${sidebarWidth()}px`,
+      }}
       on:click={(e) => {
         openLink(e)
         copyCode(e)

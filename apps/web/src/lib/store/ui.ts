@@ -894,6 +894,50 @@ export function openPanel(view: PanelView): void {
 }
 
 /**
+ * 左栏宽度的范围（像素）。下限：项目行的图标、名称与行尾两个按钮仍可排下；上限：常见窗口宽度下会话区仍有可读宽度。
+ *
+ * 与右侧面板不同，此处在 JS 中限制上限：左栏所在的网格列是定长（`var(--sidebar-w)`），不是 `minmax`，
+ * 网格不会替它收缩，过大的值直接挤占会话区。
+ */
+export const SIDEBAR_MIN = 180
+export const SIDEBAR_MAX = 520
+const SIDEBAR_KEY = 'qywork.sidebarWidth'
+/** 与 `tokens.css` 的 `--sidebar-w` 相同：没有保存过宽度时两者一致，首次渲染不发生位移。 */
+const SIDEBAR_DEFAULT = 232
+
+function clampSidebarWidth(px: number): number {
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(px)))
+}
+
+function readSidebarWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(SIDEBAR_KEY))
+    return clampSidebarWidth(Number.isFinite(v) && v > 0 ? v : SIDEBAR_DEFAULT)
+  } catch {
+    // 隐私模式下 localStorage 会直接抛出异常。无法读取宽度时使用默认值。
+    return SIDEBAR_DEFAULT
+  }
+}
+
+/**
+ * 左栏宽度（像素）。由用户拖动右边沿修改，保存在 localStorage 中；`App.tsx` 将其写为 `.app` 上的行内 `--sidebar-w`。
+ * 只作用于宽屏：窄屏的左栏是抽屉，宽度取 `--drawer-w`。
+ */
+export const [sidebarWidth, setSidebarWidthSignal] = createSignal(readSidebarWidth())
+
+/** 修改左栏宽度的唯一入口：拖动与方向键都经由此函数。值未变化时不写入，理由同 `resizePanel`。 */
+export function resizeSidebar(px: number): void {
+  const next = clampSidebarWidth(px)
+  if (next === sidebarWidth()) return
+  setSidebarWidthSignal(next)
+  try {
+    localStorage.setItem(SIDEBAR_KEY, String(next))
+  } catch {
+    // 本次拖动已生效，保存失败只影响下次启动。
+  }
+}
+
+/**
  * 左栏收起。
  *
  * 只适用于宽屏。窄屏的左栏是浮动抽屉（见 utility.css 的断点），

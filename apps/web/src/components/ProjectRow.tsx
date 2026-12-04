@@ -21,7 +21,7 @@ import {
 } from './Icons.tsx'
 
 /**
- * 项目行：文件夹图标 + 名称 + `⋯` 菜单（当前项目另有「新建会话」）。
+ * 项目行：文件夹图标 + 名称 + 「新建对话」 + `⋯` 菜单。点击名称展开或收起该项目的会话，不切换项目。
  *
  * **菜单卡片由 `AnchoredMenu` 定位，菜单项与开合状态写在本组件中。** 与 `ConversationRow` 的菜单项完全不同，
  * 不共用菜单项。
@@ -37,7 +37,7 @@ export function ProjectRow(props: {
   workspace: KnownWorkspace
   /** 当前正在使用的项目；移除后会自动切换到服务端指定的下一个项目。 */
   current?: boolean
-  /** 当前项目的会话列表是否展开。 */
+  /** 该项目的会话列表是否展开。 */
   expanded?: boolean
   onOpen?: () => void
   onNewChat?: () => void
@@ -141,12 +141,8 @@ export function ProjectRow(props: {
         class="project-open"
         type="button"
         onClick={() => props.onOpen?.()}
-        aria-expanded={props.current ? Boolean(props.expanded) : false}
-        aria-label={
-          props.current
-            ? `${props.workspace.name}，${props.expanded ? '收起会话' : '展开会话'}`
-            : `${props.workspace.name}，切换项目`
-        }
+        aria-expanded={Boolean(props.expanded)}
+        aria-label={`${props.workspace.name}，${props.expanded ? '收起会话' : '展开会话'}`}
       >
         <Show when={pinned()} fallback={<IconFolder size={15} />}>
           {/* 置顶的项目替换图标，而不是在名称后添加「已置顶」标签：
@@ -156,18 +152,17 @@ export function ProjectRow(props: {
         <span class="project-name truncate">{props.workspace.name}</span>
       </button>
 
-      {/* 始终显示，不在悬停时才显示：手机端没有 hover，悬停才显示的按钮在手机端无法使用。 */}
-      <Show when={props.current}>
-        <button
-          class="icon-btn project-new"
-          type="button"
-          aria-label="新建对话"
-          data-tip="在此项目中新建对话"
-          onClick={() => props.onNewChat?.()}
-        >
-          <IconNewChat size={14} />
-        </button>
-      </Show>
+      {/* 始终显示，不在悬停时才显示：手机端没有 hover，悬停才显示的按钮在手机端无法使用。
+          每个项目都有：点击项目行只展开或收起，没有会话的项目只能经由它进入。 */}
+      <button
+        class="icon-btn project-new"
+        type="button"
+        aria-label="新建对话"
+        data-tip="在此项目中新建对话"
+        onClick={() => props.onNewChat?.()}
+      >
+        <IconNewChat size={14} />
+      </button>
 
       <div
         class="project-menu-wrap"
