@@ -1,4 +1,4 @@
-/** 覆盖五档实际请求、未知模型、非法值对照、部分失败与重测。 */
+/** 覆盖五档实际请求、默认档位、未知模型、非法值对照、部分失败与重测。 */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import type { EffortLevel } from '@qywork/core'
 import { buildAdapter } from './factory.ts'
@@ -137,16 +137,28 @@ describe('五档逐一检测', () => {
     expect(r.effortLevels).toEqual(['low', 'high', 'max'])
     expect(toTransportCapabilities(r).effortLevels).toEqual(['low', 'high', 'max'])
   })
-  test('DeepSeek 接受五个值但声明三档，只校验三档并纠正旧结果', async () => {
-    const base = { ...profile('deepseek-flash'), transport: { effort: true, effortLevels: levels } }
-    expect(buildAdapter(base).spec.effortLevels).toEqual(['low', 'high', 'max'])
+  /** 原始失败形状：目录只列出部分档位的型号，接口接受的其余档位无法选择，检测也不试探它们。 */
+  test('收录的型号默认提供五档，检测逐档试探五档，不以目录所列为限', async () => {
+    const base = profile('deepseek-flash')
+    expect(buildAdapter(base).spec.effortLevels).toEqual(levels)
     const r = await probeModel(base, { gapMs: 0 })
-    expect(seen).toEqual([undefined, 'low', 'high', 'max', '__qy_probe_invalid_effort__'])
-    expect(r.effortSource).toBe('catalog')
-    expect(r.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(seen).toEqual([undefined, ...levels, '__qy_probe_invalid_effort__'])
+    expect(r.effortSource).toBe('probe')
+    expect(r.effortLevels).toEqual(levels)
     expect(
       buildAdapter({ ...base, transport: toTransportCapabilities(r) }).spec.effortLevels,
-    ).toEqual(['low', 'high', 'max'])
+    ).toEqual(levels)
+  })
+  test('用户在覆盖中声明了档位时只校验声明的档位', async () => {
+    const base = {
+      ...profile('deepseek-flash'),
+      spec: { effortLevels: ['low', 'high'] as EffortLevel[] },
+    }
+    expect(buildAdapter(base).spec.effortLevels).toEqual(['low', 'high'])
+    const r = await probeModel(base, { gapMs: 0 })
+    expect(seen).toEqual([undefined, 'low', 'high', '__qy_probe_invalid_effort__'])
+    expect(r.effortSource).toBe('catalog')
+    expect(r.effortLevels).toEqual(['low', 'high'])
   })
   test('内置目录明确没有档位时仅检测连接，不因请求成功而添加档位', async () => {
     const r = await probeModel(
@@ -158,22 +170,22 @@ describe('五档逐一检测', () => {
     expect(r.effortLevels).toEqual([])
     expect(toTransportCapabilities(r).effort).toBe(false)
   })
-  test('旧检测为 false 不阻止重测，但仍以模型库候选档位为准', async () => {
+  test('旧检测为 false 不阻止重测，重测逐档试探默认的五档', async () => {
     const r = await probeModel(
       { ...profile('deepseek-flash'), transport: { effort: false } },
       { gapMs: 0 },
     )
-    expect(r.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(r.effortLevels).toEqual(levels)
     expect(toTransportCapabilities(r).effort).toBe(true)
   })
-  test('模型库档位被当前端点拒绝时只收窄，不添加库外档位', async () => {
+  test('当前端点拒绝的档位被收窄，接受的档位保留', async () => {
     accepted = new Set(['low', 'max', 'medium', 'xhigh'])
     const r = await probeModel(profile('deepseek-flash'), { gapMs: 0 })
-    expect(r.effortLevels).toEqual(['low', 'max'])
+    expect(r.effortLevels).toEqual(['low', 'medium', 'xhigh', 'max'])
     expect(
       buildAdapter({ ...profile('deepseek-flash'), transport: toTransportCapabilities(r) }).spec
         .effortLevels,
-    ).toEqual(['low', 'max'])
+    ).toEqual(['low', 'medium', 'xhigh', 'max'])
   })
   test('五档均被拒绝时保存空列表', async () => {
     accepted.clear()

@@ -151,14 +151,15 @@ describe('适配器如实声明是否发送 effort', () => {
  * 本组断言完整链路：当前接口的探测结论 → 传输能力约束 → adapter。
  */
 describe('探测结果实际影响请求装配', () => {
-  test('当前端点拒绝时清空可用档位，但不修改官方模型档位', async () => {
+  test('当前端点拒绝时清空可用档位，但不修改目录中的档位', async () => {
     const { buildAdapter } = await import('./factory.ts')
     const base = {
       kind: 'openai_chat_completions' as const,
       apiKey: 'sk-x',
       model: 'deepseek-flash',
     }
-    expect(buildAdapter(base).spec.effortLevels).toEqual(['low', 'high', 'max'])
+    // 没有检测结论时提供默认的五档，不以目录所列为限。
+    expect(buildAdapter(base).spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
 
     const probed = buildAdapter({
       ...base,
@@ -168,15 +169,22 @@ describe('探测结果实际影响请求装配', () => {
     expect(lookupModel(base.model, base.kind).effortLevels).toEqual(['low', 'high', 'max'])
   })
 
-  test('端点通过时不为未收录模型增加无依据的档位', async () => {
+  /** 原始失败形状：未收录的模型没有任何可选的推理等级，接口接受该参数也无法选择。 */
+  test('未收录的模型在 Chat 协议上默认提供五档，按标准字段发送；检测为不支持时清空', async () => {
     const { buildAdapter } = await import('./factory.ts')
-    const adapter = buildAdapter({
-      kind: 'openai_chat_completions',
+    const base = {
+      kind: 'openai_chat_completions' as const,
       apiKey: 'sk-x',
       model: '某个第三方接口的模型',
       baseUrl: 'https://relay.example/v1',
-      transport: { effort: true },
-    })
-    expect(adapter.spec.effortLevels).toEqual([])
+    }
+    const adapter = buildAdapter(base)
+    expect(adapter.spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(adapter.spec.thinking).toBe('reasoning_effort')
+    expect(adapter.transmits.effort).toBe(true)
+    expect(buildAdapter({ ...base, transport: { effort: false } }).spec.effortLevels).toEqual([])
+    // 其余协议开启思考时每次请求都多发送一段配置，未收录的模型在这些协议上不默认提供档位。
+    expect(buildAdapter({ ...base, kind: 'openai_responses' }).spec.effortLevels).toEqual([])
+    expect(buildAdapter({ ...base, kind: 'gemini_generate_content' }).spec.effortLevels).toEqual([])
   })
 })

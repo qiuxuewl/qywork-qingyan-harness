@@ -8,14 +8,15 @@
  * 口径来源：Anthropic 官方文档（2026-09-02 快照）。改动前先核对，不要凭记忆填写。
  */
 
-import type {
-  CacheRouting,
-  Currency,
-  EffortLevel,
-  ProviderKind,
-  ReasoningEcho,
-  ThinkingMode,
-  ToolSchemaMode,
+import {
+  type CacheRouting,
+  type Currency,
+  EFFORT_ORDER,
+  type EffortLevel,
+  type ProviderKind,
+  type ReasoningEcho,
+  type ThinkingMode,
+  type ToolSchemaMode,
 } from '@qywork/core'
 import { ANY_VIDEO, DEFAULT_DENSITY, type TokenDensity } from './tokens.ts'
 import type { TransportCapabilities } from './types.ts'
@@ -1315,9 +1316,9 @@ export function unknownModel(id: string, provider: ProviderKind): ModelSpec {
      *
      * 缺少消费方时有两项后果，均不产生任何报错：
      *
-     * 1. `thinking: 'none'` → `buildReasoning` 完全省略 reasoning 字段，
-     *    因此**该模型始终不会思考**：配置 `gpt-5.6` 时返回的
-     *    `reasoning_tokens` 恒为 0，没有任何报错。
+     * 1. `thinking: 'none'` → Responses 与 Gemini 原生协议完全省略思考字段，
+     *    因此**该模型在这两种协议上始终不会思考**，没有任何报错。
+     *    Chat 协议在合并规格时改用标准字段并默认提供档位（`applyTransportCapabilities`）。
      * 2. `pricing` 全零 → `qy usage` 显示 $0。**账本与实际不符**，
      *    而账本正是用于发现费用异常增长的记录。
      *
@@ -2483,17 +2484,38 @@ function scaledSpec(spec: ModelSpec, scale: number | undefined): ModelSpec {
   }
 }
 
-/** 必须传入未覆盖的目录 seed；计价覆盖不会把未知档位变成已知。 */
+/**
+ * 默认提供给用户选择的档位，也是检测逐档试探的集合。不含 `minimal`：它不是各协议通用的取值。
+ *
+ * 目录中各型号的 `effortLevels` 是厂商标明的档位，只在模型库页显示，不限制可选的档位：第三方接口上的同名型号
+ * 接受的档位可以多于目录所列，按目录限制时用户无法选择接口实际支持的档位。接口不接受某一档时由检测缩小，
+ * 未检测时该次请求去掉档位后重发（`agent` 的 `attempt.ts`）。
+ */
+export const DEFAULT_EFFORT_LEVELS: EffortLevel[] = EFFORT_ORDER.filter(
+  (level) => level !== 'minimal',
+)
+
+/**
+ * 用户在模型库覆盖中声明的档位。没有声明时：目录标明不可调节强度的型号（`effortLevels` 为空）为空数组，
+ * 其余为 undefined，表示提供 `DEFAULT_EFFORT_LEVELS`。必须传入未覆盖的目录 seed。
+ */
 export function declaredEffortLevels(
   seed: ModelSpec,
   override?: SpecOverride,
 ): EffortLevel[] | undefined {
-  return override?.effortLevels ?? (seed.catalogued !== false ? seed.effortLevels : undefined)
+  return (
+    override?.effortLevels ??
+    (seed.catalogued !== false && seed.effortLevels.length === 0 ? [] : undefined)
+  )
 }
 
 /**
- * 运行时与模型选择器共用的规格合并。模型库声明档位，端点校验只能缩小该集合；
- * 只有未声明档位的模型才采用探测候选值。参数被接受不意味着它是独立的强度。
+ * 运行时与模型选择器共用的规格合并。
+ *
+ * 档位：没有声明时提供 `DEFAULT_EFFORT_LEVELS`，前提是该规格的参数格式能在当前协议上发送；端点校验只能缩小该集合。
+ * 参数被接受不意味着它是独立的强度。
+ * 参数格式：未收录的型号依次取覆盖、检测结论、协议的标准字段。Chat 协议的标准字段是 `reasoning_effort`，
+ * 只在用户选了档位时多发送这一个键；其余协议开启思考时每次请求都多发送一段配置，未收录的型号在这些协议上不默认开启。
  */
 export function applyTransportCapabilities(
   seed: ModelSpec,
@@ -2501,26 +2523,34 @@ export function applyTransportCapabilities(
   override?: SpecOverride,
 ): ModelSpec {
   const declared = applySpecOverride(seed, override)
-  // Messages 与 Gemini 原生适配器始终发送原生 schema；运行时与检测应报告实际发送策略。
-  const spec =
-    declared.provider === 'anthropic_messages' || declared.provider === 'gemini_generate_content'
-      ? { ...declared, chatToolSchema: 'native' as const }
-      : declared
-  if (!transport) return spec
-  const levels = declaredEffortLevels(seed, override)
+  const thinking =
+    seed.catalogued === false && override?.thinking === undefined
+      ? (transport?.thinking ??
+        (declared.provider === 'openai_chat_completions' ? 'reasoning_effort' : declared.thinking))
+      : declared.thinking
+  const spec: ModelSpec = {
+    ...declared,
+    thinking,
+    // Messages 与 Gemini 原生适配器始终发送原生 schema；运行时与检测应报告实际发送策略。
+    ...(declared.provider === 'anthropic_messages' ||
+    declared.provider === 'gemini_generate_content'
+      ? { chatToolSchema: 'native' as const }
+      : {}),
+  }
+  const offered =
+    declaredEffortLevels(seed, override) ??
+    (effortIsTransmittable({ ...spec, effortLevels: DEFAULT_EFFORT_LEVELS })
+      ? DEFAULT_EFFORT_LEVELS
+      : [])
+  const accepted = transport?.effortLevels
   return {
     ...spec,
-    ...(seed.catalogued === false && override?.thinking === undefined && transport.thinking
-      ? { thinking: transport.thinking }
-      : {}),
-    ...(transport.effortLevels
-      ? {
-          effortLevels:
-            levels?.filter((level) => transport.effortLevels!.includes(level)) ??
-            transport.effortLevels,
-        }
-      : {}),
-    ...(transport.effort === false ? { effortLevels: [] } : {}),
+    effortLevels:
+      transport?.effort === false
+        ? []
+        : accepted
+          ? offered.filter((level) => accepted.includes(level))
+          : offered,
   }
 }
 

@@ -31,7 +31,13 @@ import type {
   RequestItemsResponse,
   RunId,
 } from '@qywork/core'
-import { emptyBreakdown, emptyOmitted, type LogRecord, setLogSink } from '@qywork/core'
+import {
+  type EffortLevel,
+  emptyBreakdown,
+  emptyOmitted,
+  type LogRecord,
+  setLogSink,
+} from '@qywork/core'
 import {
   appendMessage,
   appendStep,
@@ -575,12 +581,14 @@ describe('模型目录', () => {
     (await (await call('/api/models', undefined, d))!.json()) as ModelsResponse
   /** 展平为一张表仅为便于断言；界面取得的是分组后的结构。 */
   const models = async (d: ApiDeps) => (await body(d)).providers.flatMap((p) => p.models)
+  /** 默认提供的档位：目录所列的档位只在模型库页显示，不限制可选的档位。 */
+  const ALL: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
-  test('自定义名称按对应型号显示思考档位，币种取该接口的价格', async () => {
+  test('自定义名称按对应型号取规格，币种取该接口的价格；思考档位在对应前后都是默认的五档', async () => {
     const d = withConfig('openai_chat_completions', 'deepseek-v4.1-flash')
     const before = (await models(d))[0]!
     expect(before.known).toBe(false)
-    expect(before.effortLevels).toEqual([])
+    expect(before.effortLevels).toEqual(ALL)
     d.config.catalog = {
       'deepseek-v4.1-flash|openai_chat_completions': { base: 'deepseek-flash' },
     }
@@ -590,7 +598,7 @@ describe('模型目录', () => {
     const after = (await models(d))[0]!
     expect(after).toMatchObject({ id: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash' })
     expect(after.known).toBe(true)
-    expect(after.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(after.effortLevels).toEqual(ALL)
     expect(after.currency).toBe('CNY')
   })
 
@@ -745,7 +753,7 @@ describe('模型目录', () => {
     expect(response.providers[0]?.models[0]).toMatchObject({
       known: true,
       defaultBaseUrl: 'https://api.stepfun.com/v1',
-      effortLevels: ['low', 'medium', 'high'],
+      effortLevels: ALL,
     })
     expect(response.library.find((v) => v.id === 'stepfun')?.models.map((m) => m.id)).toEqual([
       'step-5-preview',
@@ -862,24 +870,16 @@ describe('模型目录', () => {
     expect(relay.find((m) => m.id === 'claude-opus-5')?.effortLevels).toEqual([])
   })
 
-  /** 各协议都按自身目录声明可用档位。 */
-  test('DeepSeek 按接口协议返回档位', async () => {
+  /** 原始失败形状：目录只列出三档的型号，第三方接口接受的其余档位在选择器中没有。 */
+  test('收录的型号在各协议上默认提供五档，不以目录所列为限', async () => {
     const compat = await models(withConfig('openai_chat_completions', 'deepseek-flash'))
-    expect(compat.find((m) => m.id === 'deepseek-flash')?.effortLevels).toEqual([
-      'low',
-      'high',
-      'max',
-    ])
+    expect(compat.find((m) => m.id === 'deepseek-flash')?.effortLevels).toEqual(ALL)
 
     const responses = await models(withConfig('openai_responses', 'deepseek-flash'))
-    expect(responses.find((m) => m.id === 'deepseek-flash')?.effortLevels).toEqual([
-      'low',
-      'high',
-      'max',
-    ])
+    expect(responses.find((m) => m.id === 'deepseek-flash')?.effortLevels).toEqual(ALL)
   })
 
-  test('已保存的 DeepSeek 五档探测结果不覆盖内置三档，已失效的选择不回显', async () => {
+  test('已保存的检测结果缩小可选的档位，不在其中的选择不回显；模型库页仍显示目录所列的档位', async () => {
     const d = withConfig('openai_chat_completions', 'deepseek-flash')
     const provider = Object.values(d.config.providers)[0]!
     provider.models['deepseek-flash'] = {
@@ -891,13 +891,18 @@ describe('模型目录', () => {
       },
     }
     const response = await body(d)
-    expect(response.providers[0]!.models[0]!.effortLevels).toEqual(['low', 'high', 'max'])
-    expect(response.providers[0]!.models[0]!.effort).toBeNull()
+    expect(response.providers[0]!.models[0]!.effortLevels).toEqual(ALL)
+    expect(response.providers[0]!.models[0]!.effort).toBe('xhigh')
     expect(
       response.library
         .find((v) => v.id === 'deepseek')!
         .models.find((m) => m.id === 'deepseek-flash')!.effortLevels,
     ).toEqual(['low', 'high', 'max'])
+
+    provider.models['deepseek-flash']!.transport!.effortLevels = ['low', 'max']
+    const narrowed = (await body(d)).providers[0]!.models[0]!
+    expect(narrowed.effortLevels).toEqual(['low', 'max'])
+    expect(narrowed.effort).toBeNull()
   })
 
   /** 人工维护的模型规格覆盖内置 seed；它不是某个第三方接口的探测结果。 */
@@ -920,10 +925,8 @@ describe('模型目录', () => {
     expect(row.effortLevels).toEqual(['low', 'medium'])
   })
 
-  /**
-   * 未收录模型可由用户在模型库中补录能力；端点探测不能生成官方档位。
-   */
-  test('未收录的模型经人工补录后返回档位', async () => {
+  /** 未收录的模型默认提供五档；用户在模型库覆盖中补录的档位优先。 */
+  test('未收录的模型默认提供五档，人工补录的档位优先', async () => {
     const d = deps()
     ;(d as { config: unknown }).config = {
       active: { provider: 'p', model: '第三方接口上的某个模型' },
@@ -942,12 +945,12 @@ describe('模型目录', () => {
     }
     const list = await models(d)
     expect(list.find((m) => m.id === '第三方接口上的某个模型')?.effortLevels).toEqual(['high'])
-    expect(list.find((m) => m.id === '没补录的')?.effortLevels).toEqual([])
+    expect(list.find((m) => m.id === '没补录的')?.effortLevels).toEqual(ALL)
   })
 
   /**
    * 端点校准必须按接口隔离。同一官方模型配置在两个第三方接口上时，其中一个拒绝
-   * effort 不应使另一个也判定为不支持；反之，某个端点接受该字段，也不能据此增加官方档位。
+   * effort 不应使另一个也判定为不支持。
    */
   test('同一模型的端点传输校准互不影响', async () => {
     const d = deps()
@@ -972,7 +975,7 @@ describe('模型目录', () => {
 
     expect(blocked.effortLevels).toEqual([])
     expect(blocked.effort).toBeNull()
-    expect(untouched.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(untouched.effortLevels).toEqual(ALL)
     expect(untouched.effort).toBe('high')
   })
 
@@ -997,7 +1000,7 @@ describe('模型目录', () => {
     const list = await models(d)
     const flash = list.find((m) => m.id === 'deepseek-flash')!
     expect(flash.effort).toBe('max')
-    expect(flash.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(flash.effortLevels).toEqual(ALL)
     // 同一接口的另一个模型未选择过时为 null，不随之改变。
     expect(list.find((m) => m.id === 'deepseek-v4-pro')?.effort).toBeNull()
   })
@@ -1139,7 +1142,7 @@ describe('模型目录', () => {
     }
   })
 
-  test('GLM FlashX 与 Grok 4.7 在模型库去重，配置列表保留协议专属档位', async () => {
+  test('GLM FlashX 与 Grok 4.7 在模型库去重，配置列表在两种协议上都提供默认的五档', async () => {
     for (const kind of ['openai_chat_completions', 'openai_responses']) {
       for (const [model, vendor] of [
         ['glm-5.3-flashx', 'zhipu'],
@@ -1153,18 +1156,13 @@ describe('模型目录', () => {
           id: model,
           known: true,
           vision: true,
-          effortLevels:
-            model === 'grok-4.7'
-              ? ['low', 'medium', 'high', 'xhigh']
-              : kind === 'openai_responses'
-                ? ['high', 'max']
-                : ['low', 'high', 'max'],
+          effortLevels: ALL,
         })
       }
     }
   })
 
-  test('Gemini 4 在模型库和已配置模型选择器使用同一规格', async () => {
+  test('Gemini 4 在模型库和已配置模型选择器使用同一规格；模型库显示目录所列的档位，选择器提供默认的五档', async () => {
     const b = await body(withConfig('openai_chat_completions', 'gemini-4-argon'))
     const entry = b.library
       .find((v) => v.id === 'google')!
@@ -1181,7 +1179,7 @@ describe('模型目录', () => {
       label: 'Gemini 4 Argon',
       known: true,
       chatToolSchema: 'native',
-      effortLevels: ['low', 'medium', 'high'],
+      effortLevels: ALL,
       defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     })
   })
@@ -1270,9 +1268,12 @@ describe('模型目录', () => {
     expect(ds.models.map((m) => m.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
   })
 
-  test('未收录的模型不声明支持 effort', async () => {
+  /** 原始失败形状：未收录的模型没有任何可选的推理等级，输入框不显示该入口。 */
+  test('未收录的模型在 Chat 协议上默认提供五档；Responses 协议上不提供', async () => {
     const list = await models(withConfig('openai_chat_completions', '自建的'))
-    expect(list.find((m) => m.id === '自建的')?.effortLevels).toEqual([])
+    expect(list.find((m) => m.id === '自建的')?.effortLevels).toEqual(ALL)
+    const responses = await models(withConfig('openai_responses', '自建的'))
+    expect(responses.find((m) => m.id === '自建的')?.effortLevels).toEqual([])
   })
 
   test('未收录模型的逐档检测结果进入选择器，仅影响当前接口', async () => {
@@ -1300,7 +1301,7 @@ describe('模型目录', () => {
     const tested = result.providers.find((p) => p.name === 'tested')!.models[0]!
     expect(tested.effortLevels).toEqual(['low', 'high', 'max'])
     expect(tested.effort).toBe('max')
-    expect(result.providers.find((p) => p.name === 'other')!.models[0]!.effortLevels).toEqual([])
+    expect(result.providers.find((p) => p.name === 'other')!.models[0]!.effortLevels).toEqual(ALL)
   })
 
   /**

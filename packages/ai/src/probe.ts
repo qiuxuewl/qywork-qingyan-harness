@@ -1,12 +1,11 @@
-/** 已声明模型按库中档位校验，未声明模型尝试五档。仅由用户显式触发。 */
+/** 用户在覆盖中声明了档位的模型按声明校验，其余模型逐档试探默认提供的档位。仅由用户显式触发。 */
+import type { EffortLevel, ProviderKind, ThinkingMode, ToolCallCheck } from '@qywork/core'
 import {
-  EFFORT_ORDER,
-  type EffortLevel,
-  type ProviderKind,
-  type ThinkingMode,
-  type ToolCallCheck,
-} from '@qywork/core'
-import { declaredEffortLevels, effortIsTransmittable, lookupModel } from './catalog.ts'
+  DEFAULT_EFFORT_LEVELS,
+  declaredEffortLevels,
+  effortIsTransmittable,
+  lookupModel,
+} from './catalog.ts'
 import { ProviderError } from './errors.ts'
 import { buildAdapter } from './factory.ts'
 import { probeToolCalls } from './probe-tools.ts'
@@ -17,7 +16,7 @@ import {
   type TransportCapabilities,
 } from './types.ts'
 
-const LEVELS = EFFORT_ORDER.filter((level) => level !== 'minimal')
+const LEVELS = DEFAULT_EFFORT_LEVELS
 const INVALID_EFFORT = '__qy_probe_invalid_effort__'
 
 export interface ProbeOutcome {
@@ -26,7 +25,7 @@ export interface ProbeOutcome {
   untested: 'effort'[]
   /** 超时、限速或非法值也被接受时，不能据此改写配置。 */
   inconclusive: 'effort'[]
-  /** catalog = 模型库声明的档位；probe = 接口接受的候选值，独立强度未确认。 */
+  /** catalog = 用户在模型库覆盖中声明的档位；probe = 默认档位中接口接受的候选值，独立强度未确认。 */
   effortSource: 'catalog' | 'probe'
   effortLevels: EffortLevel[]
   /** 本次实际发送参数所用的格式。仅在探测有明确结论时写回。 */

@@ -56,18 +56,17 @@ const CALLS_PER_INDEX = 1000
 export class OpenAICompatAdapter implements LlmAdapter {
   readonly kind = 'openai_chat_completions' as const
   /**
-   * 是否发送 effort 由目录中该模型的 `effortLevels` 决定，而不是由协议决定。
+   * 是否发送 effort 由合并后的规格决定（`applyTransportCapabilities`），而不是由协议决定。
    *
    * 不要因「兼容协议下字段名因厂商而异」而写成 `effort: false`。字段名虽然不统一，
-   * 但它是每个模型自身的属性，目录中已有记录（`thinking` 指明使用哪套字段，
-   * `effortLevels` 指明有哪些档位）。一律不发送会使 GPT-5.6 / Gemini / Grok / Kimi /
-   * GLM 等具有思考档位的模型均无法调节，而界面上仍显示一个选择后无效的控件。
+   * 但它是每个模型自身的属性：规格中的 `thinking` 指明使用哪套字段，`effortLevels` 指明可选的档位。
+   * 一律不发送会使 GPT-5.6 / Gemini / Grok / Kimi / GLM 等具有思考档位的模型均无法调节。
    *
    * `thinking` 仍为 false：正文中的思考内容是从流中读取的
    * （`reasoning_content`），客户端从不主动声明。
    *
-   * 未收录模型的 `effortLevels` 为 `[]`，不会多发送任何字节，因此自建端点
-   * 不会因此开始收到未知字段。
+   * 未收录的模型按标准字段 `reasoning_effort` 发送，且只在用户选了档位时发送：没有选择时不多发送任何字节，
+   * 自建端点不会因此开始收到未知字段。
    */
   get transmits(): {
     effort: boolean
@@ -726,8 +725,7 @@ async function providerHttpError(response: Response): Promise<ProviderError> {
  * 两处各自判定的实测后果：`transmits` 声明可以发送而此处按参数格式省略，
  * 探针因此恒为通过，将无依据的结论写回目录。
  *
- * 未知模型的 `thinking` 为 `'none'`，由上述检查排除，不会多发送任何字节；
- * 自建端点与第三方接口不会因本函数收到未知的键。
+ * 没有选择档位时不多发送任何字节；自建端点与第三方接口只在用户选了档位时收到 `reasoning_effort`。
  *
  * DeepSeek 分支须同时发送两个字段：只发送 `reasoning_effort` 而不开启 `thinking` 时，
  * 思考未启动，档位不生效。

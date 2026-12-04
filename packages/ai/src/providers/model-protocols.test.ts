@@ -255,11 +255,17 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
         cacheRouting: 'prompt_cache_key',
         video: false,
       })
+      // 目录所列的档位不限制可选的档位：默认提供五档，检测结论只缩小它。
+      expect(applyTransportCapabilities(spec).effortLevels).toEqual([
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ])
       expect(
-        applyTransportCapabilities(spec, {
-          effort: true,
-          effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
-        }).effortLevels,
+        applyTransportCapabilities(spec, { effort: true, effortLevels: ['high', 'max'] })
+          .effortLevels,
       ).toEqual(['high', 'max'])
     }
   })

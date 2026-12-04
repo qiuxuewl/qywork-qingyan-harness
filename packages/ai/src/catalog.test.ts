@@ -167,12 +167,12 @@ describe('模型库与端点校验的优先级', () => {
     thinking: 'reasoning_effort' as const,
   }
   const probed = () => ({ ...transport, effortLevels: [...transport.effortLevels] })
-  test('旧探测名单不能扩大内置档位或覆盖参数格式', () => {
-    const spec = applyTransportCapabilities(
-      lookupModel('deepseek-flash', 'openai_chat_completions'),
-      probed(),
-    )
-    expect(spec.effortLevels).toEqual(['low', 'high', 'max'])
+  test('收录的型号默认提供五档，检测结论只缩小它；参数格式取目录；目录标明不可调节的型号没有档位', () => {
+    const seed = lookupModel('deepseek-flash', 'openai_chat_completions')
+    expect(seed.effortLevels).toEqual(['low', 'high', 'max'])
+    expect(applyTransportCapabilities(seed).effortLevels).toEqual([...transport.effortLevels])
+    const spec = applyTransportCapabilities(seed, { ...probed(), effortLevels: ['low', 'xhigh'] })
+    expect(spec.effortLevels).toEqual(['low', 'xhigh'])
     expect(spec.thinking).toBe('deepseek_thinking')
     expect(
       applyTransportCapabilities(lookupModel('claude-haiku-4-5', 'anthropic_messages'), probed())
