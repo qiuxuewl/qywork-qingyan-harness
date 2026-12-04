@@ -1020,6 +1020,49 @@
   color: var(--text-secondary);
   font-weight: 600;
 }
+/* 运行中的活动指示：三个圆点依次上移并加深，一个周期 1.2 秒。
+   尺寸固定，位移只用 transform：不改变所在行的高度与右侧当前动作的位置。
+   颜色取强调色：读数条其余各项为三级文字色，同色时在背景图片上难以辨认是否在动。 */
+.run-activity {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 1em;
+}
+.run-activity > span {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  opacity: 0.35;
+  animation: run-activity 1.2s ease-in-out infinite;
+}
+.run-activity > span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.run-activity > span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes run-activity {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+/* 减少动态效果时保留圆点、不位移：圆点仍表示运行中，是否在更新由逐秒变化的耗时表示。 */
+@media (prefers-reduced-motion: reduce) {
+  .run-activity > span {
+    animation: none;
+    opacity: 0.7;
+  }
+}
 /* 运行中该项显示当前动作，执行完毕后同一位置改由 `.run-reason` 显示停止原因。 */
 .run-live {
   color: var(--text-tertiary);

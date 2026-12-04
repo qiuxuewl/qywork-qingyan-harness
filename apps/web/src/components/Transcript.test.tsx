@@ -335,6 +335,10 @@ test('按下发送即开始计时，开始事件到达时计时连续且不重�
     expect(elapsed).not.toBeNull()
     expect(elapsed?.textContent).toBe('0秒')
     expect(strip?.querySelector('.run-live')?.textContent).toBe('正在请求…')
+    // 运行中有活动指示，排在当前动作之前：执行完毕后两者一同移除，前面各项读数不移位。
+    const activity = strip?.querySelector('.run-activity')
+    expect(activity?.children).toHaveLength(3)
+    expect(activity?.nextElementSibling?.classList.contains('run-live')).toBe(true)
 
     // 服务端在按下发送 400ms 后接受消息，准备阶段持续 3 秒后才发出开始事件；本机按下的时刻保留不变。
     now += 1_500

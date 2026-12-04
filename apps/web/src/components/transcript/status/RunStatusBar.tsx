@@ -59,7 +59,6 @@ export function RunStatusBar(props: {
 
   return (
     <div class="run-strip" classList={{ done: !props.running, abnormal: !normal() }}>
-      {/* 不设动效：运行中由逐秒变化的耗时与末位的当前动作表示，执行完毕后两者都不再变化。 */}
       <span class="run-readout">
         {/* 本轮开始的确认到达前保留耗时列，避免确认到达时后续读数发生位移。 */}
         <Show when={props.running || props.elapsed !== null}>
@@ -96,6 +95,18 @@ export function RunStatusBar(props: {
          * 即尺寸随内容变化。该字段的用途是显示本轮状态：运行时说明正在进行的操作，
          * 执行完毕后说明停止原因，位置与语义一致。
          */}
+        {/*
+         * 运行中的活动指示：三个依次起伏的圆点。耗时每秒只变化一次，当前动作长时间不变时无法判断界面是否仍在更新。
+         * 排在各项读数之后、当前动作之前：执行完毕后它与当前动作一同移除，前面各项的位置不变。
+         * 只在运行中渲染，`aria-hidden`：状态已由当前动作的文字表达。
+         */}
+        <Show when={props.running}>
+          <span class="run-activity" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+        </Show>
         <Show when={props.running && props.liveNote}>
           <span class="run-live" data-tip={props.liveNote}>
             {props.liveNote}
