@@ -12,7 +12,10 @@ type SignedIn = Extract<CloudState, { state: 'signed_in' }>
 
 /**
  * 左栏最底部一行：左侧是账号（头像与名称，点击打开账号弹窗），右侧是只有图标的系统设置。两者常驻，
- * 不按账号状态显示或隐藏；只在未配置云端服务时没有账号按钮，设置图标仍在原位。
+ * 不按账号状态显示或隐藏。
+ *
+ * 未配置云端服务时没有账号按钮，该行改为与上方各行相同的「系统设置」一项（图标加名称，整行可点击）。
+ * 不要保留「整行底色 + 右侧图标」的排布：行内只剩一个图标时，左侧是一段有悬停底色而点击无响应的空白。
  *
  * 选中底色设在整行上（`.foot-row.active`，账号弹窗显示期间），与上方各行等宽；设置弹窗显示期间只有设置图标保持 `.active`。
  * 账号按钮上的圆点表示未读公告或客服回复（只在已登录时计入，都在账号窗口中查看），设置图标上的圆点表示有新版本。
@@ -33,8 +36,26 @@ export function SettingsEntry() {
         : '账号'
 
   return (
-    <li class="foot-row" classList={{ active: accountOpen() }}>
-      <Show when={hasAccount()}>
+    <Show
+      when={hasAccount()}
+      fallback={
+        <li>
+          <button
+            class="nav-item"
+            classList={{ active: settingsPage() !== null }}
+            type="button"
+            onClick={() => openSettings()}
+          >
+            <IconSettings size={15} />
+            系统设置
+            <Show when={hasAppUpdate()}>
+              <span class="app-update-dot" role="img" aria-label="有新版本" />
+            </Show>
+          </button>
+        </li>
+      }
+    >
+      <li class="foot-row" classList={{ active: accountOpen() }}>
         <button
           class="foot-account"
           type="button"
@@ -54,21 +75,21 @@ export function SettingsEntry() {
             />
           </Show>
         </button>
-      </Show>
-      <button
-        class="icon-btn foot-settings"
-        classList={{ active: settingsPage() !== null }}
-        type="button"
-        aria-label="系统设置"
-        data-tip="系统设置"
-        data-tip-place="above"
-        onClick={() => openSettings()}
-      >
-        <IconSettings size={15} />
-        <Show when={hasAppUpdate()}>
-          <span class="foot-settings-dot app-update-dot" role="img" aria-label="有新版本" />
-        </Show>
-      </button>
-    </li>
+        <button
+          class="icon-btn foot-settings"
+          classList={{ active: settingsPage() !== null }}
+          type="button"
+          aria-label="系统设置"
+          data-tip="系统设置"
+          data-tip-place="above"
+          onClick={() => openSettings()}
+        >
+          <IconSettings size={15} />
+          <Show when={hasAppUpdate()}>
+            <span class="foot-settings-dot app-update-dot" role="img" aria-label="有新版本" />
+          </Show>
+        </button>
+      </li>
+    </Show>
   )
 }

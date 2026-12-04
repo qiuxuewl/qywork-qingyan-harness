@@ -356,18 +356,20 @@ async function dialog(retryMs?: number) {
   return mount(() => <AccountDialog {...(retryMs === undefined ? {} : { retryMs })} />)
 }
 
-test('侧栏最底部一行：账号与只有图标的系统设置并排；未配置云端服务时只有设置图标；账号未登录为「登录」、已登录为邮箱；各自打开对应弹窗，账号弹窗显示期间整行选中，设置弹窗显示期间只有设置图标选中', async () => {
+/** 原始失败形状：未配置云端服务时该行只剩右侧的设置图标，左侧是一段有悬停底色而点击无响应的空白。 */
+test('侧栏最底部一行：账号与只有图标的系统设置并排；未配置云端服务时是整行可点击的「系统设置」一项；账号未登录为「登录」、已登录为邮箱；各自打开对应弹窗，账号弹窗显示期间整行选中，设置弹窗显示期间只有设置图标选中', async () => {
   cloud = { state: 'unavailable' }
   await cloudStore.refreshCloudState()
   const plain = await entry()
   expect(plain.account()).toBeNull()
-  expect(plain.settings().textContent).toBe('')
-  expect(plain.settings().getAttribute('aria-label')).toBe('系统设置')
-  plain.settings().click()
+  expect(plain.host.querySelector('.foot-row')).toBeNull()
+  const item = () => plain.host.querySelector<HTMLButtonElement>('.nav-item')!
+  expect(item().textContent).toBe('系统设置')
+  item().click()
   expect(store.settingsPage()).toBe('general')
-  expect(plain.settings().classList.contains('active')).toBe(true)
+  expect(item().classList.contains('active')).toBe(true)
   store.closeSettings()
-  expect(plain.settings().classList.contains('active')).toBe(false)
+  expect(item().classList.contains('active')).toBe(false)
   plain.close()
 
   cloud = { state: 'signed_out' }
