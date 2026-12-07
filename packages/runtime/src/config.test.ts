@@ -460,6 +460,18 @@ describe('配置诊断', () => {
     )
   })
 
+  /** 请求头直接进入 fetch，非字符串值或空名称会在每次请求时抛错，而错误信息只有运行时原文。 */
+  test('接口的请求头只接受「名称 → 字符串」的对象', () => {
+    const ds = cfg().providers.ds!
+    const withHeaders = (headers: unknown) =>
+      diagnoseConfig(cfg({ providers: { ds: { ...ds, headers: headers as never } } }))
+    expect(withHeaders({ 'user-agent': 'codex_cli_rs/0.20.0' })).toEqual([])
+    expect(withHeaders(undefined)).toEqual([])
+    expect(withHeaders({ 'user-agent': 1 })[0]).toContain('接口 ds 的 headers')
+    expect(withHeaders({ '  ': 'x' })[0]).toContain('接口 ds 的 headers')
+    expect(withHeaders(['user-agent'])[0]).toContain('接口 ds 的 headers')
+  })
+
   /** 非布尔值落盘后按真值判定，关闭状态会被读取为开启。 */
   test('两个电脑控制开关只接受布尔值，缺省时放行', () => {
     expect(diagnoseConfig(cfg({ desktopEnabled: true, desktopForeground: false }))).toEqual([])

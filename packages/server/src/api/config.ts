@@ -33,23 +33,26 @@ function configVersion(cfg: QyConfig): string {
 }
 
 /**
- * 接口对外的数据结构：`apiKey` 替换为布尔值 `hasApiKey`，`headers` 不下发。
+ * 接口对外的数据结构：`apiKey` 替换为布尔值 `hasApiKey`，`headers` 随接口下发。
  *
- * 请求头中可能写有凭证（`Authorization`、`x-api-key`），而设置页没有请求头的编辑入口，
- * 下发只会使凭证离开本进程。
+ * 请求头随接口往返而不是像 `apiKey` 那样只写：设置页有请求头的编辑入口，
+ * 不下发时界面只能显示空值，用户无法看出该接口已带的 `User-Agent` 等放行条件，
+ * 一次编辑就会把整份请求头覆盖掉。第三方接口按客户端标识（User-Agent）白名单放行，
+ * 请求头因此是配置的一部分，不是只有凭证才放在里面。
  */
-export type RedactedProvider = Omit<StoredProvider, 'apiKey' | 'headers'> & { hasApiKey: boolean }
+export type RedactedProvider = Omit<StoredProvider, 'apiKey'> & { hasApiKey: boolean }
 export type RedactedConfig = Omit<QyConfig, 'providers'> & {
   providers: Record<string, RedactedProvider>
 }
 
 /**
- * 明文 key 不离开本进程。移除 `apiKey`（替换为表示是否已配置的布尔值）与 `headers`。
+ * 明文 key 不离开本进程：移除 `apiKey`，替换为表示是否已配置的布尔值。`headers` 保留，
+ * 理由见 `RedactedProvider`。
  */
 export function redactConfig(cfg: QyConfig): RedactedConfig {
   const providers: Record<string, RedactedProvider> = {}
   for (const [name, p] of Object.entries(cfg.providers)) {
-    const { apiKey, headers: _headers, ...rest } = p
+    const { apiKey, ...rest } = p
     providers[name] = { ...rest, hasApiKey: Boolean(apiKey) }
   }
   return { ...cfg, providers }
@@ -77,16 +80,26 @@ export function mergeConfig(
 ): QyConfig {
   const providers: Record<string, StoredProvider> = {}
   for (const [name, p] of Object.entries(incoming.providers ?? {})) {
-    const { hasApiKey, apiKey: explicit, ...rest } = p as RedactedProvider & { apiKey?: string }
+    const {
+      hasApiKey,
+      apiKey: explicit,
+      headers: submitted,
+      ...rest
+    } = p as RedactedProvider & { apiKey?: string }
     const source = renameProvider?.to === name ? renameProvider.from : name
     const prior = current.providers[source]?.apiKey
     const apiKey = explicit !== undefined ? explicit : hasApiKey ? prior : undefined
-    // 请求头不下发，客户端提交的配置中没有它：按改名映射沿用已存储的值。
-    const headers = current.providers[source]?.headers
+    /*
+     * 请求头随接口往返：客户端携带时以它为准（设置页可编辑，空对象表示清除），
+     * 未携带时按改名映射沿用已存储的值。后者保留旧客户端与只发送部分字段的调用的行为，
+     * 否则它们的一次保存会把已配置的 `User-Agent` 静默清除。
+     */
+    const headers = submitted !== undefined ? submitted : current.providers[source]?.headers
+    const kept = headers && Object.keys(headers).length > 0 ? headers : undefined
     providers[name] = {
       ...(rest as StoredProvider),
       ...(apiKey ? { apiKey } : {}),
-      ...(headers ? { headers } : {}),
+      ...(kept ? { headers: kept } : {}),
     }
   }
   const merged: QyConfig = { ...current, ...incoming, providers }

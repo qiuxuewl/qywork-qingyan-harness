@@ -43,6 +43,7 @@ import { MEDIA_KIND_LABEL, ModelLibrary } from './ModelLibrary.tsx'
 import { ProviderTabs } from './ProviderTabs.tsx'
 import { PullDialog } from './PullDialog.tsx'
 import { withProviderPatch } from './provider-edit.ts'
+import { formatHeaders, parseHeaders } from './provider-headers.ts'
 import { Field, Row } from './Row.tsx'
 
 /**
@@ -462,6 +463,33 @@ export function ModelSettings() {
                               })
                               e.currentTarget.value = ''
                             }
+                          }}
+                        />
+                      </Field>
+
+                      {/*
+                          请求头是接口层的配置，与 key、地址同处一节。
+                          第三方接口按客户端标识（User-Agent）白名单放行时，这里是唯一的填写入口；
+                          提交后由 `resolveModel` 带出，各适配器、探针与拉取模型列表均使用同一份。
+                          与上方多行清单一致，使用 blur 提交。
+                        */}
+                      <Field
+                        label="请求头"
+                        hint="每行一条「名称: 值」。接口按客户端标识放行时在此填写 User-Agent。"
+                      >
+                        <textarea
+                          rows={3}
+                          placeholder="user-agent: codex_cli_rs/0.20.0"
+                          value={formatHeaders(p().headers)}
+                          onBlur={(e) => {
+                            const parsed = parseHeaders(e.currentTarget.value)
+                            if ('error' in parsed) {
+                              // 解析失败时不提交，恢复为已保存的内容，错误显示在设置页的保存状态处。
+                              reportConfigWriteError(parsed.error)
+                              e.currentTarget.value = formatHeaders(p().headers)
+                              return
+                            }
+                            patchProvider(name(), { headers: parsed.headers })
                           }}
                         />
                       </Field>

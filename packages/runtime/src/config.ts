@@ -1045,6 +1045,21 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       problems.push(`接口 ${name} 的 models 必须是对象`)
       continue
     }
+    /*
+     * 请求头直接进入 `fetch` 的 headers，非字符串值或空名称会在每次请求时抛错，
+     * 而错误信息只有运行时原文，与设置页的编辑操作联系不起来。
+     */
+    if (p.headers !== undefined) {
+      const h: unknown = p.headers
+      const valid =
+        typeof h === 'object' &&
+        h !== null &&
+        !Array.isArray(h) &&
+        Object.entries(h).every(([k, v]) => k.trim() !== '' && typeof v === 'string')
+      if (!valid) {
+        problems.push(`接口 ${name} 的 headers 必须是「名称 → 字符串」的对象，名称不能为空`)
+      }
+    }
     for (const [id, m] of Object.entries(p.models)) {
       if (m.kind !== undefined && !PROVIDER_KINDS.includes(m.kind)) {
         problems.push(

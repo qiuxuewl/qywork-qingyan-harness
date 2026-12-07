@@ -62,13 +62,15 @@ describe('脱敏', () => {
     expect(redactConfig(c).providers.main?.hasApiKey).toBe(false)
   })
 
-  /** 原始失败形状：写在请求头中的凭证随读接口下发给客户端。 */
-  test('接口的请求头不下发', () => {
+  test('接口的请求头随接口下发：设置页需要看到已保存的值才能编辑', () => {
     const c = cfg()
-    c.providers.local = { ...c.providers.local!, headers: { Authorization: 'Bearer tok-header' } }
-    const wire = redactConfig(c)
-    expect(JSON.stringify(wire)).not.toContain('tok-header')
-    expect('headers' in wire.providers.local!).toBe(false)
+    c.providers.local = {
+      ...c.providers.local!,
+      headers: { 'user-agent': 'codex_cli_rs/0.20.0' },
+    }
+    expect(redactConfig(c).providers.local?.headers).toEqual({
+      'user-agent': 'codex_cli_rs/0.20.0',
+    })
   })
 
   test('非密钥字段原样保留', () => {
@@ -80,21 +82,35 @@ describe('脱敏', () => {
 })
 
 describe('回填', () => {
-  test('请求头不经客户端往返：保存后沿用已存储的值，改名后随接口迁移', () => {
+  test('请求头随接口往返：提交的值生效，未携带时沿用已存储的值，改名后随接口迁移', () => {
     const current = cfg()
     current.providers.local = {
       ...current.providers.local!,
-      headers: { Authorization: 'Bearer tok-header' },
+      headers: { 'user-agent': 'codex_cli_rs/0.20.0' },
     }
-    expect(mergeConfig(current, redactConfig(current)).providers.local?.headers).toEqual({
-      Authorization: 'Bearer tok-header',
+    // 未携带 headers 的保存（旧客户端、只提交部分字段的调用）不清除已存储的值。
+    const withoutHeaders = redactConfig(current)
+    delete withoutHeaders.providers.local!.headers
+    expect(mergeConfig(current, withoutHeaders).providers.local?.headers).toEqual({
+      'user-agent': 'codex_cli_rs/0.20.0',
     })
+    // 提交的值覆盖已存储的值。
+    const edited = redactConfig(current)
+    edited.providers.local!.headers = { 'user-agent': 'claude-cli/1.0.60 (external, cli)' }
+    expect(mergeConfig(current, edited).providers.local?.headers).toEqual({
+      'user-agent': 'claude-cli/1.0.60 (external, cli)',
+    })
+    // 空对象表示清除：设置页删除全部行后提交的形状。
+    const cleared = redactConfig(current)
+    cleared.providers.local!.headers = {}
+    expect(mergeConfig(current, cleared).providers.local?.headers).toBeUndefined()
+    // 改名后随接口迁移。
     const wire = redactConfig(current)
     wire.providers.renamed = wire.providers.local!
     delete wire.providers.local
     if (wire.active?.provider === 'local') wire.active.provider = 'renamed'
     const renamed = mergeConfig(current, wire, { from: 'local', to: 'renamed' })
-    expect(renamed.providers.renamed?.headers).toEqual({ Authorization: 'Bearer tok-header' })
+    expect(renamed.providers.renamed?.headers).toEqual({ 'user-agent': 'codex_cli_rs/0.20.0' })
   })
 
   test('修改接口地址保留所有已保存的生成协议，包括与旧默认值相同的选择', () => {

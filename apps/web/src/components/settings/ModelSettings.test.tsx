@@ -183,6 +183,29 @@ test('重名和空名称恢复原名并显示错误，不留下看似已经保�
   })
 })
 
+test('接口请求头：编辑后保存，解析失败时不提交，清空后提交空对象', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const area = () =>
+      host.querySelector<HTMLTextAreaElement>('textarea[placeholder^="user-agent"]')!
+    expect(area().value).toBe('')
+    area().value = 'user-agent: codex_cli_rs/0.20.0'
+    area().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.headers).toEqual({ 'user-agent': 'codex_cli_rs/0.20.0' })
+    // 格式错误时不提交，恢复为已保存的内容并显示错误。
+    area().value = 'user-agent codex'
+    area().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.headers).toEqual({ 'user-agent': 'codex_cli_rs/0.20.0' })
+    expect(host.querySelector('.settings-error')?.textContent).toContain('冒号')
+    // 删除全部行后提交空对象：服务端按清除处理。
+    area().value = ''
+    area().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.headers).toEqual({})
+  })
+})
+
 test('新增接口前其他窗口占用同名，保留其密钥标记、地址及模型', async () => {
   await settingsFixture(async ({ host, stored, beforeRead, idle }) => {
     const concurrent = {

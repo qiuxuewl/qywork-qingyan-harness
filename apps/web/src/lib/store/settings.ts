@@ -100,6 +100,11 @@ export interface RedactedProvider {
    * 不会报错，保存成功而 key 未改变，直到下一次调用模型才失败。
    */
   apiKey?: string
+  /**
+   * 额外请求头，例如第三方接口要求的 `user-agent`（按客户端标识白名单放行）。
+   * 随读接口下发，设置页可编辑；提交空对象表示清除。
+   */
+  headers?: Record<string, string>
 }
 /**
  * 服务端配置的对外结构。该类型是手工复制的副本，且有意不完整。
