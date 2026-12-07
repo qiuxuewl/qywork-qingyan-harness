@@ -83,6 +83,7 @@ const {
   closePanel,
   closePanelTab,
   explainApiError,
+  holdConversationView,
   holdPanelTab,
   interrupt,
   isRunning,
@@ -1565,6 +1566,37 @@ describe('事件按会话归属过滤', () => {
     syncViews()
   })
 
+  /** 子会话页只在显示期间订阅。原始失败形状：看过的子会话页切走后仍逐事件写入投影，主会话卡顿。 */
+  test('子会话页切到别的页后不再接收事件，正文仍挂载时保持订阅，切回时重新建表', () => {
+    reset('cv_now')
+    openConversationTab('cv_child', '子 agent')
+    syncViews()
+    try {
+      expect(state.views.cv_child).toBeDefined()
+      setSidePanel('files')
+      syncViews()
+      expect(state.views.cv_child).toBeUndefined()
+      applyEvent(deltaFrame('cv_child', '隐藏期间的话'))
+      expect(viewOf('cv_child').transcript).toHaveLength(0)
+      expect(transcript()).toHaveLength(0)
+
+      // 切到固定页时新页就绪之前仍显示原页：正文挂载期间不撤表。
+      const release = holdConversationView('cv_child')
+      syncViews()
+      expect(state.views.cv_child).toBeDefined()
+      release()
+      syncViews()
+      expect(state.views.cv_child).toBeUndefined()
+
+      openConversationTab('cv_child', '子 agent')
+      syncViews()
+      expect(state.views.cv_child).toBeDefined()
+    } finally {
+      closePanelTab('conversation-cv_child')
+      syncViews()
+    }
+  })
+
   /** 子会话页关闭后到达的帧没有写入目标，整帧丢弃，不得写入当前会话。 */
   test('子会话页关闭后，其帧不再写入任何投影', () => {
     reset('cv_now')
@@ -1902,8 +1934,9 @@ describe('事件按会话归属过滤', () => {
   const captureSend = () => {
     const sent: { type: string; clientRequestId?: string }[] = []
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = (cmd) => {
-      sent.push(cmd as { type: string })
+    client.send = (cmd) => {
+      sent.push(cmd)
+      return true
     }
     return {
       requestId: () => sent.find((c) => c.type === 'message.send')?.clientRequestId ?? '',
@@ -2251,6 +2284,68 @@ describe('事件按会话归属过滤', () => {
    * 另一方面：`conversation.updated` 修改的是左栏列表，不是 transcript，
    * 对后台会话同样有意义。一律按当前会话丢弃时，后台会话的标题会一直停留在「新对话」。
    */
+  test('当前会话快速切换接口或型号，只写入最后一条路线的面板且不覆盖实时读数', async () => {
+    reset('cv_now')
+    setState('conversations', [{ id: 'cv_now', provider: 'a', model: 'm' } as never])
+    const original = client.api
+    const reads: ((total: number) => void)[] = []
+    client.api = <T>(path: string) =>
+      new Promise<T>((resolve) => {
+        expect(path).toBe('/api/conversations/cv_now/context')
+        reads.push((total) =>
+          resolve({
+            context: {
+              total,
+              limit: 200_000,
+              percent: 1,
+              source: 'estimated',
+              compactAt: 160_000,
+              breakdown: {},
+              omitted: {},
+            },
+          } as T),
+        )
+      })
+    const change = (provider: string, model: string, seq: number) =>
+      applyEvent({
+        seq,
+        at: 0,
+        conversationId: 'cv_now',
+        event: {
+          type: 'conversation.updated',
+          conversationId: 'cv_now',
+          provider,
+          model,
+          title: '标题',
+        },
+      } as never)
+    try {
+      change('a', 'm', 1)
+      expect(reads).toHaveLength(0)
+      change('b', 'm', 2)
+      change('a', 'm', 3)
+      expect(reads).toHaveLength(2)
+      reads[0]!(999)
+      await Promise.resolve()
+      expect(state.context).toBeNull()
+      reads[1]!(4000)
+      await Promise.resolve()
+      expect(state.context?.tokens).toBe(4000)
+      change('a', 'n', 4)
+      setState('context', { tokens: 8000, source: 'actual' } as never)
+      reads[2]!(5000)
+      await Promise.resolve()
+      expect(state.context?.tokens).toBe(8000)
+      change('b', 'n', 5)
+      setState('activeConversation', 'cv_other')
+      reads[3]!(6000)
+      await Promise.resolve()
+      expect(state.context).toBeNull()
+    } finally {
+      client.api = original
+    }
+  })
+
   test('后台会话的属性变更仍写入列表', () => {
     reset('cv_now')
     setState('conversations', [
@@ -4310,7 +4405,7 @@ describe('收尾条写入即视为本轮结束，不等待忙闲', () => {
     // 指令必须实际发出：不替换 `client.send` 时此处没有连接，它会立即返回
     // `not_ready` 并冲销乐观置忙，那属于断线场景，不是本用例测试的阶段。
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = () => {}
+    client.send = () => true
     try {
       sendMessage('接着干')
     } finally {
@@ -4338,8 +4433,9 @@ describe('停止按会话寻址', () => {
   const capture = () => {
     const sent: { type: string; conversationId?: string }[] = []
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = (cmd) => {
-      sent.push(cmd as { type: string })
+    client.send = (cmd) => {
+      sent.push(cmd)
+      return true
     }
     return {
       // 切换会话的订阅指令与中断指令都经由 `client.send`，此处只检查中断指令。
@@ -4505,7 +4601,7 @@ describe('仅子 agent 运行中时发送消息不排队', () => {
     freshView(CV)
     setState('views', CV, 'transcript', tail as never)
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = () => {}
+    client.send = () => true
     return () => {
       ;(client as unknown as { send: typeof before }).send = before
     }

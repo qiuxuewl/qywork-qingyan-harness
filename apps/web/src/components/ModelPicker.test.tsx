@@ -158,7 +158,10 @@ test('型号较多时型号面板带搜索框：按名称过滤，没有匹配�
   // 切换型号经连接发出 `conversation.setModel`，显示等服务端广播后才更新；此处只记录发出的消息。
   const originalSend = store.client.send
   const sent: unknown[] = []
-  store.client.send = ((message: unknown) => void sent.push(message)) as typeof store.client.send
+  store.client.send = (command) => {
+    sent.push(command)
+    return true
+  }
   store.client.api = async <T,>(path: string) => {
     if (path === '/api/models') return catalog as T
     throw new Error(`unexpected ${path}`)

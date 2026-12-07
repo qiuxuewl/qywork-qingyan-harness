@@ -1633,7 +1633,8 @@ describe('投递额度按决策计算', () => {
       adapter: {
         ...base,
         async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
-          const input = turn++ === 1 ? reported : estimateRequest(req, base.spec.density)
+          const est = estimateRequest(req, base.spec.density)
+          const input = turn++ >= 1 ? Math.max(reported, est) : est
           for await (const ev of base.stream(req)) {
             if (ev.type === 'usage') {
               yield { ...ev, usage: { ...ev.usage, inputTokens: input, outputTokens: 0 } }
@@ -1645,14 +1646,14 @@ describe('投递额度按决策计算', () => {
   }
 
   /**
-   * 执行工具之前的检查点在占用超过软阈值、或上一次决策的投递触及单次上限时调用压缩端口。
+   * 执行工具之前的检查点在占用超过软阈值、时调用压缩端口；此前的部分投递不触发。
    * 软阈值以下时端口只收纳或跳过，不调用模型：跳过时没有任何改动，不发出开始事件，也不写入记录。
    * 超过软阈值时，跳过仍发出事件并写入记录：上下文仍在软阈值以上。
    */
-  test('软阈值以下只在上一次决策触及单次上限时检查，跳过不发出事件、不写入记录；超过软阈值时照常发出并记录', async () => {
+  test('上一次投递触及单次上限也不提前压缩；达到阈值才发出事件并记录', async () => {
     const cases: [number, number, { checked: boolean; events: string[]; recorded: boolean }][] = [
       [1, 790_000, { checked: false, events: [], recorded: false }],
-      [2_000_000, 790_000, { checked: true, events: [], recorded: false }],
+      [2_000_000, 790_000, { checked: false, events: [], recorded: false }],
       [1, 850_000, { checked: true, events: ['started', 'skipped'], recorded: true }],
     ]
     for (const [first, reported, expected] of cases) {

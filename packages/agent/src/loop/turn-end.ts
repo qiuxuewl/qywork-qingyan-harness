@@ -126,6 +126,7 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
     turn.rawStop,
     null,
     !input.signal.aborted && total > 0 && plausible,
+    !input.signal.aborted && dropped,
   )
 
   if (input.signal.aborted) {
@@ -144,15 +145,17 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
   if (turn.providerStop === 'max_tokens') turn.calls.length = 0
 
   // 将本轮 assistant 输出写回 transcript：模型下一轮必须取得自己刚输出的内容与
-  // 调用过的工具，否则会重复调用。
+  // 调用过的工具，否则会重复调用。上游未完整处理历史（`dropped`）时响应基于残缺上下文产生，
+  // 不写回 transcript，避免污染随后触发的自动压缩与重发。
   turn.unitStart = transcript.length
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
   const { calls } = turn
   if (
-    turn.assistantText ||
-    calls.length ||
-    turn.responseReasoning ||
-    (turn.thinkingText && preserveAssistantReasoning)
+    !dropped &&
+    (turn.assistantText ||
+      calls.length ||
+      turn.responseReasoning ||
+      (turn.thinkingText && preserveAssistantReasoning))
   ) {
     transcript.push({
       role: 'assistant',
@@ -180,12 +183,15 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
    */
   if (!turnUsage) return true
   if (dropped) {
+    // 接口已明确拒答时保留该终态，不以回报的输入量改判为可恢复错误。
+    if (turn.providerStop === 'refusal') return true
     log.warn('agent', '模型服务计入的输入量低于下限，会话历史未完整送达模型', {
       input: prompt,
       estimateFloor: Math.round(estimateFloor(turn, media)),
       anchorFloor: fromAnchor === null ? null : Math.round(fromAnchor),
       measured: turn.measured,
     })
+    turn.droppedInput = true
     turn.unusableNote = belowAnchor
       ? droppedFromAnchor(previousPrompt, prompt)
       : droppedFromEstimate(turn.measured, prompt)
@@ -237,8 +243,9 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
     })
     run.compactedAt = -1
   } else {
-    // 请求已能容纳。此后再次超出窗口属于新情况，溢出恢复重新可用。
+    // 请求已能容纳且历史完整送达。此后再次溢出或骤降属于新情况，自动恢复重新可用。
     run.overflowRecovered = false
+    run.droppedInputRecovered = false
   }
   return true
 }

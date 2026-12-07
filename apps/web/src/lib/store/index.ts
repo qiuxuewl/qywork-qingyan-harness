@@ -14,12 +14,15 @@ export {
   activeModel,
   activeModelRow,
   archiveConversation,
+  awaitingForkMessage,
   type CliAgentRow,
+  checkMessageModel,
   compactContext,
   deleteConversation,
   dropFollowUp,
   exportActiveConversation,
   forkAt,
+  forkConversation,
   interrupt,
   isTurnMessage,
   loadConversations,
@@ -146,6 +149,7 @@ export {
   attachmentBlobUrl,
   type ConfigPayload,
   configChange,
+  deleteMcp,
   deleteMemory,
   deleteSchedule,
   deleteSkill,
@@ -172,6 +176,7 @@ export {
   loadTeamRaw,
   loadTools,
   loadWorkspace,
+  type McpPayload,
   type MediaLibraryModel,
   type MediaModelOption,
   type MediaOperationName,
@@ -325,7 +330,7 @@ export {
   reloadActiveConversation,
   retryConversationHistory,
 } from './views/history.ts'
-export { syncViews } from './views/subscription.ts'
+export { holdConversationView, syncViews } from './views/subscription.ts'
 export {
   callWorkbenchTool,
   refreshWorkbenches,

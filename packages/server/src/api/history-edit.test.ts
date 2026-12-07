@@ -1,9 +1,10 @@
 /**
- * 撤回与分叉接口。
+ * 撤回接口，与截至一条用户消息的分支。
  *
- * 覆盖范围：`api/conversations.ts` 的 `POST /api/conversations/<id>/rewind` 与 `/fork`：
- * 前置条件（会话存在、不是子会话、没有运行中的轮次）、广播的事件与附件目录的复制。
- * 账本一侧的删除与复制由 `store/src/repos/history-edit.test.ts` 覆盖，此处不重复。
+ * 覆盖范围：`api/conversations.ts` 的 `POST /api/conversations/<id>/rewind`，以及 `/fork` 带 `messageId` 的形状：
+ * 前置条件（会话存在、不是子会话、没有运行中的轮次或子 agent）、广播的事件、分支截断的位置与附件的复制。
+ * 账本一侧的删除由 `store/src/repos/history-edit.test.ts` 覆盖，整棵会话树的复制由 `store/src/fork/` 与
+ * `conversations/fork.test.ts` 覆盖，此处不重复。
  */
 
 import { afterEach, expect, test } from 'bun:test'
@@ -13,14 +14,17 @@ import { join } from 'node:path'
 import type { ConversationId, MessageId, WorkspaceId } from '@qywork/core'
 import {
   appendMessage,
+  ContentStore,
   createConversation,
   createRun,
   finishRun,
   listConversations,
   listMessages,
+  listRuns,
   Store,
   upsertWorkspace,
 } from '@qywork/store'
+import { forkWithAttachments } from '../conversations/fork.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { handleConversationsApi } from './conversations.ts'
 import type { ApiRequestDeps } from './types.ts'
@@ -39,6 +43,7 @@ async function setup() {
   dirs.push(home)
   process.env.QYWORK_HOME = home
   const store = new Store({ path: ':memory:' })
+  const content = new ContentStore(':memory:')
   const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
   const cv = createConversation(store, {
     workspaceId: ws.id,
@@ -48,6 +53,8 @@ async function setup() {
   })
   const events: { type: string }[] = []
   const busy = new Set<string>()
+  /** 有子 agent 正在执行的会话。 */
+  const delegating = new Set<string>()
   let collected = 0
   const deps = {
     store,
@@ -59,6 +66,8 @@ async function setup() {
       collected++
       return { removed: 0 }
     },
+    forkConversation: (id: ConversationId, title: string) =>
+      forkWithAttachments(store, content, id, title, (owner) => delegating.has(owner)),
   } as unknown as ApiRequestDeps
   const post = (path: string, body: unknown = {}) => {
     const url = new URL(`http://x${path}`)
@@ -68,12 +77,33 @@ async function setup() {
       deps,
     )
   }
-  return { store, ws, cv, events, busy, post, collected: () => collected }
+  const close = () => {
+    store.close()
+    content.close()
+  }
+  return { store, ws, cv, events, busy, delegating, post, close, collected: () => collected }
 }
 
-async function turn(store: Store, cv: ConversationId, ws: WorkspaceId, text: string) {
+async function turn(
+  store: Store,
+  cv: ConversationId,
+  ws: WorkspaceId,
+  text: string,
+  attachment?: string,
+) {
   await Bun.sleep(2)
-  const message = appendMessage(store, { conversationId: cv, role: 'user', content: text })
+  const message = appendMessage(store, {
+    conversationId: cv,
+    role: 'user',
+    content: text,
+    ...(attachment
+      ? {
+          attachments: [
+            { type: 'file', path: attachment, name: 'a.txt', mime: 'text/plain', size: 6 },
+          ],
+        }
+      : {}),
+  })
   const run = createRun(store, {
     conversationId: cv,
     workspaceId: ws,
@@ -89,7 +119,7 @@ async function turn(store: Store, cv: ConversationId, ws: WorkspaceId, text: str
 }
 
 test('撤回：返回被撤回的正文，回收正文空间并广播会话更新', async () => {
-  const { store, ws, cv, events, post, collected } = await setup()
+  const { store, ws, cv, events, post, close, collected } = await setup()
   try {
     await turn(store, cv.id, ws.id, '第一问')
     const second = await turn(store, cv.id, ws.id, '第二问')
@@ -100,37 +130,62 @@ test('撤回：返回被撤回的正文，回收正文空间并广播会话更�
     expect(collected()).toBe(1)
     expect(events.map((e) => e.type)).toEqual(['conversation.updated'])
   } finally {
-    store.close()
+    close()
   }
 })
 
-test('分叉：新会话的标题带「（分叉）」，广播 conversation.created，附件目录复制到新会话名下', async () => {
-  const { store, ws, cv, events, post } = await setup()
+test('截至一条消息的分支：标题带「（分叉）」，只保留该消息及之前的轮次，引用的附件复制到新会话名下', async () => {
+  const { store, ws, cv, events, post, close, collected } = await setup()
   try {
-    const first = await turn(store, cv.id, ws.id, '第一问')
-    await turn(store, cv.id, ws.id, '第二问')
     await mkdir(attachmentsDirOf(cv.id), { recursive: true })
-    await writeFile(join(attachmentsDirOf(cv.id), 'a.txt'), '附件', 'utf8')
+    const file = join(attachmentsDirOf(cv.id), 'a.txt')
+    await writeFile(file, '附件', 'utf8')
+    const first = await turn(store, cv.id, ws.id, '第一问', file)
+    await turn(store, cv.id, ws.id, '第二问')
 
     const res = await post(`/api/conversations/${cv.id}/fork`, { messageId: first })
     expect(res?.status).toBe(200)
     const { conversation } = (await res?.json()) as { conversation: { id: string; title: string } }
+    const fork = conversation.id as ConversationId
     expect(conversation.title).toBe('排查（分叉）')
-    expect(listMessages(store, conversation.id as ConversationId).map((m) => m.content)).toEqual([
-      '第一问',
-    ])
+    const copied = listMessages(store, fork)
+    expect(copied.map((m) => m.content)).toEqual(['第一问'])
+    expect(listRuns(store, fork)).toHaveLength(1)
+    // 原会话不变。
     expect(listMessages(store, cv.id)).toHaveLength(2)
-    expect(
-      await readFile(join(attachmentsDirOf(conversation.id as ConversationId), 'a.txt'), 'utf8'),
-    ).toBe('附件')
+    expect(listRuns(store, cv.id)).toHaveLength(2)
+    // 附件复制到新会话的附件目录，消息中的路径随之改写。
+    const path = copied[0]?.attachments[0]?.path ?? ''
+    expect(path).not.toBe(file)
+    expect(path.startsWith(attachmentsDirOf(fork).replaceAll('\\', '/'))).toBe(true)
+    expect(await readFile(path, 'utf8')).toBe('附件')
+    // 分叉点之后的记录从副本中删除后回收正文空间。
+    expect(collected()).toBe(1)
     expect(events.map((e) => e.type)).toEqual(['conversation.created'])
   } finally {
-    store.close()
+    close()
+  }
+})
+
+test('截至最后一条消息的分支保留全部轮次，不执行撤回', async () => {
+  const { store, ws, cv, post, close, collected } = await setup()
+  try {
+    await turn(store, cv.id, ws.id, '第一问')
+    const second = await turn(store, cv.id, ws.id, '第二问')
+    const res = await post(`/api/conversations/${cv.id}/fork`, { messageId: second })
+    const { conversation } = (await res?.json()) as { conversation: { id: string } }
+    expect(listMessages(store, conversation.id as ConversationId).map((m) => m.content)).toEqual([
+      '第一问',
+      '第二问',
+    ])
+    expect(collected()).toBe(0)
+  } finally {
+    close()
   }
 })
 
 test('会话执行期间、子会话、缺少或不存在的消息一律拒绝，不修改记录', async () => {
-  const { store, ws, cv, events, busy, post } = await setup()
+  const { store, ws, cv, events, busy, delegating, post, close } = await setup()
   try {
     const first = await turn(store, cv.id, ws.id, '第一问')
     const child = createConversation(store, {
@@ -138,6 +193,7 @@ test('会话执行期间、子会话、缺少或不存在的消息一律拒绝�
       provider: 'p',
       model: 'm',
       parentConversationId: cv.id,
+      source: 'temp',
     })
     const before = listConversations(store, ws.id).length
 
@@ -145,20 +201,30 @@ test('会话执行期间、子会话、缺少或不存在的消息一律拒绝�
     expect((await post(`/api/conversations/${cv.id}/rewind`, { messageId: first }))?.status).toBe(
       409,
     )
-    expect((await post(`/api/conversations/${cv.id}/fork`, { messageId: first }))?.status).toBe(409)
     busy.clear()
+    // 有子 agent 正在执行时不创建分支。
+    delegating.add(cv.id)
+    expect((await post(`/api/conversations/${cv.id}/fork`, { messageId: first }))?.status).toBe(409)
+    delegating.clear()
 
-    expect((await post(`/api/conversations/${child.id}/fork`))?.status).toBe(422)
+    expect((await post(`/api/conversations/${child.id}/fork`, { messageId: first }))?.status).toBe(
+      422,
+    )
+    expect(
+      (await post(`/api/conversations/${child.id}/rewind`, { messageId: first }))?.status,
+    ).toBe(422)
     expect((await post(`/api/conversations/${cv.id}/rewind`))?.status).toBe(422)
+    // 既没有标题也没有消息的分支请求没有可用的名称。
+    expect((await post(`/api/conversations/${cv.id}/fork`))?.status).toBe(422)
     const missing = { messageId: 'ms_missing' as MessageId }
     expect((await post(`/api/conversations/${cv.id}/rewind`, missing))?.status).toBe(404)
     expect((await post(`/api/conversations/${cv.id}/fork`, missing))?.status).toBe(404)
-    expect((await post('/api/conversations/cv_missing/fork'))?.status).toBe(404)
+    expect((await post('/api/conversations/cv_missing/fork', missing))?.status).toBe(404)
 
     expect(listMessages(store, cv.id)).toHaveLength(1)
     expect(listConversations(store, ws.id)).toHaveLength(before)
     expect(events).toEqual([])
   } finally {
-    store.close()
+    close()
   }
 })

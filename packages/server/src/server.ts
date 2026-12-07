@@ -79,6 +79,7 @@ import { renameCloudConversations } from './cloud/rename.ts'
 import { cloudSkillPort } from './cloud/skills/port.ts'
 import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand, reject } from './commands.ts'
+import { forkWithAttachments } from './conversations/fork.ts'
 import type { SocketData } from './deps.ts'
 import { DesktopBridge } from './desktop/bridge.ts'
 import { desktopCapability } from './desktop/capability.ts'
@@ -86,12 +87,13 @@ import { DesktopCoordinator } from './desktop/coordinator.ts'
 import { createGitWatch } from './git-watch.ts'
 import { handleHello } from './handshake.ts'
 import { CORS_HEADERS, hostLabel, type WebSource, withCors } from './http-util.ts'
+import { startIdleCompaction } from './idle-compaction.ts'
 import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
 import { RenderQueue } from './render/queue.ts'
-import { submitMessage } from './run-control.ts'
+import { compactConversation, submitMessage, topLevelPanelEnvelope } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { startScheduler } from './scheduler.ts'
 import { squarePort } from './square/port.ts'
@@ -141,6 +143,8 @@ export interface ServeOptions {
    * 不要用它调节生产精度：到期判定以分钟为单位，修改此值只会增加无效的 tick。
    */
   schedulerTickMs?: number
+  /** 后台闲时压缩的扫描间隔，毫秒。仅用于回归测试。 */
+  idleCompactionTickMs?: number
   /**
    * 系统电源接口。传入时任务运行期间阻止系统睡眠，并按下一次定时任务唤醒系统，见 `power.ts`。
    * 未传入时不调整系统电源状态：回归测试创建的服务不应向本机登记请求与唤醒定时器。
@@ -451,6 +455,22 @@ export function serve(opts: ServeOptions) {
         }
       : {}
 
+  const sessionDeps = {
+    store: opts.store,
+    content,
+    config: opts.config,
+    bus,
+    runs,
+    subagents,
+    commands,
+    canvas,
+    office,
+    renders,
+    ...(browser ? { browser } : {}),
+    ...(desktop ? { desktop } : {}),
+    ...cloudDeps,
+  }
+
   /*
    * 交付一次定时触发：认领时新建的会话先广播，再把 prompt 作为一条用户消息发送。
    *
@@ -471,21 +491,7 @@ export function serve(opts: ServeOptions) {
     return submitMessage(
       claim.conversationId,
       { id: crypto.randomUUID(), content: claim.schedule.prompt, steer: false },
-      {
-        store: opts.store,
-        content,
-        config: opts.config,
-        bus,
-        runs,
-        subagents,
-        commands,
-        canvas,
-        office,
-        renders,
-        ...(browser ? { browser } : {}),
-        ...(desktop ? { desktop } : {}),
-        ...cloudDeps,
-      },
+      sessionDeps,
     )
   }
 
@@ -498,6 +504,37 @@ export function serve(opts: ServeOptions) {
       submit: submitSchedule,
     },
     opts.schedulerTickMs,
+  )
+
+  /* 后台闲时压缩调度。开关默认关闭，开启后经由同一个 `compactConversation` 执行并向前台广播。 */
+  const idleCompaction = startIdleCompaction(
+    {
+      store: opts.store,
+      config: opts.config,
+      canStart: () => !runs.updating,
+      isBusy: (id) => runs.isBusy(id),
+      compact: (id) =>
+        compactConversation(
+          id,
+          {
+            store: opts.store,
+            content,
+            config: opts.config,
+            bus,
+            runs,
+            subagents,
+            commands,
+            canvas,
+            office,
+            renders,
+            ...(browser ? { browser } : {}),
+            ...(desktop ? { desktop } : {}),
+            ...cloudDeps,
+          },
+          { trigger: 'automatic' },
+        ),
+    },
+    opts.idleCompactionTickMs,
   )
 
   /* 运行中的会话与画布生成都计入忙碌：更新占位与阻止睡眠使用同一判据。 */
@@ -742,8 +779,14 @@ export function serve(opts: ServeOptions) {
                 )
               })
             },
+            topLevelEnvelope: (id, workspace, options) =>
+              topLevelPanelEnvelope(sessionDeps, workspace, id, options),
             watchGit: () => gitWatch.retarget(),
             collectGarbage,
+            forkConversation: (id, title) =>
+              forkWithAttachments(opts.store, content, id, title, (owner) =>
+                owner === id ? subagents.has(id) : runs.isBusy(owner),
+              ),
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
             closeBrowserPages: (conversationId) =>
               browser?.closeConversation(conversationId) ?? Promise.resolve(),
@@ -833,19 +876,7 @@ export function serve(opts: ServeOptions) {
         try {
           await handleCommand(cmd, {
             ws,
-            store: opts.store,
-            content,
-            config: opts.config,
-            bus,
-            runs,
-            subagents,
-            commands,
-            canvas,
-            office,
-            renders,
-            ...(browser ? { browser } : {}),
-            ...(desktop ? { desktop } : {}),
-            ...cloudDeps,
+            ...sessionDeps,
           })
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err)
@@ -938,15 +969,16 @@ export function serve(opts: ServeOptions) {
    * 不要移到打开账本时同步执行：迁移时间随账本增长，超过桌面外壳等待握手的时限后进程被终止，每次启动都从头开始。
    * 用 setTimeout 而不是直接调用：第一批须在调用方输出握手之后执行。
    */
-  setTimeout(async () => {
-    const started = Date.now()
-    let batches = 0
+  const migrationStarted = Date.now()
+  let batches = 0
+  let migrationTimer = setTimeout(function migrate() {
     try {
-      while (opts.store.migrateInBackground(content)) {
+      if (opts.store.migrateInBackground(content)) {
         batches++
-        await Bun.sleep(0)
+        migrationTimer = setTimeout(migrate, 0)
+      } else if (batches) {
+        log.info('store', '分批迁移已完成', { batches, ms: Date.now() - migrationStarted })
       }
-      if (batches) log.info('store', '分批迁移已完成', { batches, ms: Date.now() - started })
     } catch (err) {
       log.error('store', `分批迁移失败：${err instanceof Error ? err.message : String(err)}`)
     }
@@ -967,8 +999,10 @@ export function serve(opts: ServeOptions) {
     remote,
     async stop() {
       log.info('server', '停止服务', { port: boundPort })
+      clearTimeout(migrationTimer)
       extensionsLoading.abort()
       scheduler.stop()
+      idleCompaction.stop()
       power?.stop()
       gitWatch.stop()
       offBrowserHost?.()

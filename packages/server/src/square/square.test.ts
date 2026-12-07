@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`api/square.ts` 的各路由、`square/files.ts`（查看时按流转发并透传 Range、安装时续传与哈希核对、快照目录）与 `square/install.ts`
- * 的安装表、`square/publish.ts` 的打包与封面，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
+ * 的安装表与 `markInstalled`、`square/publish.ts` 的打包与封面，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
  * `@qywork/core` 的 `checkSquareSnapshotBytes`，与云端保存时相同。全局数据目录由测试预载按进程分开。
  */
 
@@ -16,7 +16,11 @@ import {
   imageSizeOf,
   parseCanvas,
   type SquareDetail,
+  type SquareInstallEvent,
   type SquareKind,
+  type SquareLocal,
+  type SquarePublishEvent,
+  squareInstallName,
 } from '@qywork/core'
 import { globalPluginsDir, listPets, type QyConfig, readPersonalization } from '@qywork/runtime'
 import { handleSquareApi } from '../api/square.ts'
@@ -90,6 +94,7 @@ function publish(
     repo: null,
     license: null,
     homepage: null,
+    installName: squareInstallName(kind, checked.meta),
     meta: checked.meta,
     files: list.map((f) => ({
       path: f.path,
@@ -172,7 +177,11 @@ const cloud = Bun.serve({
     }
     if (url.pathname === '/v1/square/items') {
       listQueries.push(url.search)
-      return Response.json({ items: [], next: null })
+      const kind = url.searchParams.get('kind')
+      const cards = [...items.values()]
+        .filter((d) => d.kind === kind)
+        .map(({ meta: _meta, files: _files, mine: _mine, ...card }) => card)
+      return Response.json({ items: cards, next: null })
     }
     return Response.json({ error: { code: 'not_found' } }, { status: 404 })
   },
@@ -218,8 +227,34 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
   if (!res) throw new Error(`未处理：${path}`)
   return res
 }
-const install = (id: string) =>
-  call('/api/square/install', { method: 'POST', body: JSON.stringify({ id }) })
+/** 解析流式应答中的事件；返回最终状态、结果正文与全部事件。 */
+async function readEvents<E extends { type: string }>(
+  res: Response,
+): Promise<{
+  status: number
+  events: E[]
+  body: Record<string, unknown>
+}> {
+  if (!res.headers.get('content-type')?.includes('application/x-ndjson')) {
+    return { status: res.status, events: [], body: (await res.json()) as Record<string, unknown> }
+  }
+  const events = (await res.text())
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as E)
+  const last = events.at(-1) as
+    | ({ type: 'done' | 'error'; status?: number } & Record<string, unknown>)
+    | undefined
+  if (last?.type === 'error') {
+    return { status: Number(last.status ?? 500), events, body: last }
+  }
+  return { status: 200, events, body: last ?? {} }
+}
+
+const install = async (id: string) =>
+  readEvents<SquareInstallEvent>(
+    await call('/api/square/install', { method: 'POST', body: JSON.stringify({ id }) }),
+  )
 
 describe('浏览', () => {
   test('列表只转交类型、搜索词与分页起点', async () => {
@@ -265,7 +300,12 @@ describe('安装', () => {
     )
     const res = await install('sq_skill')
     expect(res.status).toBe(200)
-    expect(((await res.json()) as { message: string }).message).toContain('发版流程')
+    expect(String(res.body.message)).toContain('发版流程')
+    expect(res.events.some((e) => e.type === 'stage' && e.stage === 'download')).toBe(true)
+    expect(res.events.some((e) => e.type === 'progress' && e.done === 2 && e.total === 2)).toBe(
+      true,
+    )
+    expect(res.events.some((e) => e.type === 'stage' && e.stage === 'apply')).toBe(true)
     const dirs = await readdir(join(process.env.QYWORK_HOME!, 'skills'))
     const installed = dirs.find((d) => d.includes('发版'))
     expect(installed).toBeDefined()
@@ -341,6 +381,62 @@ describe('安装', () => {
     expect((await install('sq_plugin')).status).toBe(409)
   })
 
+  test('列表与详情按本机的同名项标注是否已安装；可重复安装的类型恒为未安装', async () => {
+    publish(
+      'sq_skill_new',
+      'skill',
+      {},
+      { 'SKILL.md': '---\nname: 未安装技能\ndescription: 尚未安装\n---\n' },
+    )
+    const listed = async (kind: SquareKind) => {
+      const res = await call(`/api/square/items?kind=${kind}`)
+      const page = (await res.json()) as { items: SquareLocal[] }
+      return new Map(page.items.map((c) => [c.id, c.installed]))
+    }
+    const detail = async (id: string) =>
+      ((await (await call(`/api/square/items/${id}`)).json()) as SquareLocal<SquareDetail>)
+        .installed
+
+    const skills = await listed('skill')
+    expect(skills.get('sq_skill')).toBe(true)
+    expect(skills.get('sq_bad')).toBe(false)
+    expect(skills.get('sq_skill_new')).toBe(false)
+    expect((await listed('mcp')).get('sq_mcp')).toBe(true)
+    expect((await listed('plugin')).get('sq_plugin')).toBe(true)
+    expect((await listed('work')).get('sq_work')).toBe(false)
+
+    expect(await detail('sq_skill_new')).toBe(false)
+    expect((await install('sq_skill_new')).status).toBe(200)
+    expect(await detail('sq_skill_new')).toBe(true)
+    expect((await listed('skill')).get('sq_skill_new')).toBe(true)
+  })
+
+  test('卸载删除本机的同名项，之后标注为未安装且可再次安装；未安装时 404，作品 422', async () => {
+    const uninstall = (id: string) =>
+      call('/api/square/uninstall', { method: 'POST', body: JSON.stringify({ id }) })
+    const installed = async (id: string) =>
+      ((await (await call(`/api/square/items/${id}`)).json()) as SquareLocal<SquareDetail>)
+        .installed
+
+    const skill = await uninstall('sq_skill_new')
+    expect(skill.status).toBe(200)
+    expect(((await skill.json()) as { message: string }).message).toContain('未安装技能')
+    expect(await installed('sq_skill_new')).toBe(false)
+    expect((await uninstall('sq_skill_new')).status).toBe(404)
+    expect((await install('sq_skill_new')).status).toBe(200)
+
+    expect((await uninstall('sq_mcp')).status).toBe(200)
+    const saved = JSON.parse(await readFile(join(process.env.QYWORK_HOME!, 'mcp.json'), 'utf8'))
+    expect(JSON.stringify(saved)).not.toContain('square-demo')
+    expect(await installed('sq_mcp')).toBe(false)
+
+    expect((await uninstall('sq_plugin')).status).toBe(200)
+    expect(await stat(join(globalPluginsDir(), 'square.demo')).catch(() => null)).toBeNull()
+    expect(await installed('sq_plugin')).toBe(false)
+
+    expect((await uninstall('sq_work')).status).toBe(422)
+  })
+
   test('宠物添加到宠物库；皮肤替换当前的个性化；快照中的说明与许可证不作为图片', async () => {
     const anim = { frames: ['a.png'], fps: 4 }
     publish(
@@ -391,28 +487,42 @@ describe('安装', () => {
       'sq_canvas',
       'canvas',
       {},
-      { 'canvas.json': JSON.stringify(doc), 'files/art/a.png': PNG },
+      { 'canvas.json': JSON.stringify(doc), 'files/art/a.png': PNG, 'cover.png': PNG },
     )
-    const first = (await (await install('sq_canvas')).json()) as { canvas: string }
+    const first = (await install('sq_canvas')).body as { canvas: string }
     expect(first.canvas).toBe('条目 sq_canvas/条目 sq_canvas.canvas.json')
     const parsed = parseCanvas(await readFile(join(workspaceRoot, first.canvas), 'utf8'))
     expect(parsed.ok && parsed.doc.nodes[0]).toMatchObject({ path: '条目 sq_canvas/art/a.png' })
     expect(
       new Uint8Array(await readFile(join(workspaceRoot, '条目 sq_canvas', 'art', 'a.png'))),
     ).toEqual(PNG)
+    // 快照根目录的自定义封面不写入工作区目录。
+    expect(
+      await stat(join(workspaceRoot, '条目 sq_canvas', 'cover.png')).catch(() => null),
+    ).toBeNull()
     // 同名目录已存在时加序号，不覆盖。
-    const second = (await (await install('sq_canvas')).json()) as { canvas: string }
+    const second = (await install('sq_canvas')).body as { canvas: string }
     expect(second.canvas).toBe('条目 sq_canvas-2/条目 sq_canvas.canvas.json')
   })
 })
 
-/** 经 `/api/square/publish` 发布；`cover` 为视频封面，或插件、技能与 MCP 的图标。 */
-async function publishLocal(manifest: Record<string, unknown>, cover?: Uint8Array) {
+/** 经 `/api/square/publish` 发布；`cover` 为作品与画布的自定义封面，或插件、技能与 MCP 的图标。 */
+async function publishLocal(
+  manifest: Record<string, unknown>,
+  cover?: Uint8Array,
+  signal?: AbortSignal,
+) {
   uploaded = null
   const form = new FormData()
   form.set('manifest', JSON.stringify(manifest))
   if (cover) form.set('cover', new Blob([cover], { type: 'image/png' }), 'cover.png')
-  return call('/api/square/publish', { method: 'POST', body: form })
+  return readEvents<SquarePublishEvent>(
+    await call('/api/square/publish', {
+      method: 'POST',
+      body: form,
+      ...(signal ? { signal } : {}),
+    }),
+  )
 }
 
 describe('发布', () => {
@@ -421,7 +531,12 @@ describe('发布', () => {
     expect(empty.status).toBe(422)
     expect(uploaded).toBeNull()
     const res = await publishLocal({ title: '夜色', summary: '', source: { kind: 'skin' } })
-    expect(await res.json()).toEqual({ id: 'sq_new', version: 1, status: 'pending' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: 'sq_new', version: 1, status: 'pending' })
+    expect(res.events.some((e) => e.type === 'stage' && e.stage === 'prepare')).toBe(true)
+    expect(res.events.some((e) => e.type === 'stage' && e.stage === 'upload')).toBe(true)
+    expect(res.events.some((e) => e.type === 'progress' && e.loaded > 0)).toBe(true)
+    expect(res.events.some((e) => e.type === 'stage' && e.stage === 'finalize')).toBe(true)
     expect(uploaded!.path).toBe('/v1/square/items')
     expect(uploaded!.manifest).toMatchObject({ kind: 'skin', title: '夜色', meta: {} })
   })
@@ -549,9 +664,24 @@ describe('发布', () => {
     // 版本的生成记录中，自行添加接口的名称与模型同样删除。
     expect(nodes[1]).toMatchObject({ versions: [{ made: { provider: '', model: '' } }] })
     expect(nodes[2]).toMatchObject({ versions: [{ made: { provider: CLOUD_PROVIDER } }] })
+
+    // 画布附带自定义封面时打包为根目录 cover.<ext>，不进入 icon 字段。
+    const withCover = await publishLocal(
+      { title: '画布封面', summary: '', source: { kind: 'canvas', path: 'pub/demo.canvas.json' } },
+      PNG,
+    )
+    expect(withCover.status).toBe(200)
+    expect([...uploaded!.files.keys()]).toContain('cover.png')
+    expect(uploaded!.icon).toBeNull()
+    const badCover = await publishLocal(
+      { title: '画布封面', summary: '', source: { kind: 'canvas', path: 'pub/demo.canvas.json' } },
+      enc('不是图片'),
+    )
+    expect(badCover.status).toBe(422)
+    expect(uploaded).toBeNull()
   })
 
-  test('作品：图片原样打包；视频须带封面；其余格式 422', async () => {
+  test('作品：图片原样打包并支持自定义封面；视频须带封面；其余格式 422', async () => {
     await writeFile(join(workspaceRoot, 'pub', 'w.png'), PNG)
     await publishLocal({
       title: '图',
@@ -584,9 +714,16 @@ describe('发布', () => {
     expect([...uploaded!.files.keys()].sort()).toEqual(['cover.jpg', 'video.mp4'])
     const imageCover = await publishLocal(
       { title: '图', summary: '', source: { kind: 'work', path: 'pub/w.png' } },
-      PNG,
+      JPEG,
     )
-    expect(imageCover.status).toBe(422)
+    expect(imageCover.status).toBe(200)
+    expect([...uploaded!.files.keys()].sort()).toEqual(['cover.jpg', 'image.png'])
+    expect(uploaded!.icon).toBeNull()
+    const badWorkCover = await publishLocal(
+      { title: '图', summary: '', source: { kind: 'work', path: 'pub/w.png' } },
+      enc('不是图片'),
+    )
+    expect(badWorkCover.status).toBe(422)
 
     await writeFile(join(workspaceRoot, 'pub', 'n.txt'), 'x')
     expect(
@@ -617,7 +754,37 @@ describe('发布', () => {
 
     const skin = await publishLocal({ title: '夜色', summary: '', source: { kind: 'skin' } }, PNG)
     expect(skin.status).toBe(422)
-    expect(((await skin.json()) as { message: string }).message).toContain('皮肤的封面取自内容')
+    expect(String(skin.body.message)).toContain('皮肤的封面取自内容')
+    expect(uploaded).toBeNull()
+  })
+
+  test('提交前预检返回待传文件数、总大小与画布可选图片，缺失文件时 422', async () => {
+    const ok = await call('/api/square/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ source: { kind: 'canvas', path: 'pub/demo.canvas.json' } }),
+    })
+    expect(ok.status).toBe(200)
+    const info = (await ok.json()) as { files: number; bytes: number; images: string[] }
+    expect(info.files).toBeGreaterThanOrEqual(2)
+    expect(info.bytes).toBeGreaterThan(0)
+    expect(info.images).toContain('pub/a.png')
+
+    const missing = await call('/api/square/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ source: { kind: 'work', path: 'pub/missing.png' } }),
+    })
+    expect(missing.status).toBe(422)
+  })
+
+  test('发布过程中止信号触发时立即停止且不完成上传', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const res = await publishLocal(
+      { title: '中止测试', summary: '', source: { kind: 'skin' } },
+      undefined,
+      controller.signal,
+    )
+    expect(res.events).toEqual([])
     expect(uploaded).toBeNull()
   })
 

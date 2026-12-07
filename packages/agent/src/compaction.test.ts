@@ -208,6 +208,54 @@ describe('收纳段：只保留信封，保留部分逐字不变', () => {
     expect(condenseMessage(message)).toEqual(out)
   })
 
+  test('按整次调用折叠大数组与画布操作，但保留全部路径且再次投影不变', () => {
+    const path = `${'dir/'.repeat(150)}board.canvas.json`
+    const m: WireMessage = {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        {
+          id: 'a',
+          name: 'edit_canvas',
+          arguments: {
+            path,
+            ops_json: JSON.stringify(
+              Array.from({ length: 1000 }, (_, i) => ({
+                op: 'add_file',
+                path: `docs/${i}.md`,
+                content: 'x'.repeat(500),
+              })),
+            ),
+            rows: Array.from({ length: 4000 }, () => 'abc'),
+          },
+        },
+      ],
+    }
+    const out = condenseMessage(m)
+    expect(condenseMessage(out)).toEqual(out)
+    const args = out.toolCalls![0]!.arguments
+    expect(args.path).toBe(path)
+    expect(JSON.parse(String(args.ops_json)).paths).toHaveLength(1000)
+    expect(args.rows).toEqual({ foldedItems: 4000 })
+    expect(JSON.stringify(out).length).toBeLessThan(JSON.stringify(m).length / 10)
+  })
+
+  test('参考文件用途、精确路径、用户来源一同进入实际保留清单与摘要输入', async () => {
+    const ref = '只读旧评审稿位于 archive/review-417/format.ts。'
+    let prompt = ''
+    const r = await compact(
+      input({ messages: [msg(1, 'user', '检查。'.repeat(300) + ref)] }),
+      async (p) => {
+        prompt = p
+        return '已检查。'
+      },
+    )
+    if (r.status !== 'compacted') throw new Error(r.status)
+    const fact = r.manifest.facts.userConstraints.find((t) => t.includes(ref))!
+    expect(fact).toContain('[message:ms_001]')
+    expect(prompt.split('实际保留的事实清单：')[1]?.split('执行记录：')[0]).toContain(fact)
+  })
+
   test('没有长字符串时原样返回同一个调用', () => {
     const call = { id: 'c1', name: 'x', arguments: { a: { b: ['短'] } } }
     const out = condenseMessage({ role: 'assistant', content: '', toolCalls: [call] })
@@ -305,6 +353,15 @@ describe('摘要段失败不回退收纳段', () => {
     const r = await compact(input({ previous }), async () => null)
     expect(r.status).toBe('failed')
     expect(r.status === 'failed' && r.reasonCode).toBe('summary_empty')
+    // 此次摘要仍只覆盖 ms_004，但更晚的工具正文可以单独收纳。
+    const later = { messageId: 'ms_006' as MessageId }
+    const partial = await compact(input({ previous, condenseThrough: later }), async () => null)
+    expect(partial).toMatchObject({
+      status: 'compacted',
+      summarized: false,
+      reasonCode: 'summary_empty',
+      manifest: { summaries: previous.summaries, condensedThrough: later },
+    })
   })
 
   test('没有摘要空间时不发送请求', async () => {
@@ -318,28 +375,33 @@ describe('摘要段失败不回退收纳段', () => {
   })
 })
 
-describe('摘要预算：取两者较小值，全程按 token 计', () => {
-  test('有观测时取 min(headroom, p95)', async () => {
-    const seen: number[] = []
-    await compact(input({ typicalSummaryTokens: 300 }), async (_p, b) => {
-      seen.push(b)
+describe('摘要预算与篇幅指引：容量上限取 headroom，历史分位数只作篇幅指引', () => {
+  test('有观测时提示词按 min(headroom, p95) 指引篇幅，输出容量上限仍取真实 headroom', async () => {
+    const seen: { prompt: string; budget: number }[] = []
+    await compact(input({ projectionBudget: 2_000, typicalSummaryTokens: 300 }), async (p, b) => {
+      seen.push({ prompt: p, budget: b })
       return '摘要'
     })
-    expect(seen[0]).toBe(300)
+    // 300 * 0.6 = 180，向下舍入到 50 的倍数为 150 字；协议输出上限不受较小历史分位数压低。
+    expect(seen[0]!.prompt).toContain('篇幅大致不超过 150 字，无需逐字计数')
+    expect(seen[0]!.prompt).not.toContain('字以内')
+    expect(seen[0]!.budget).toBeGreaterThan(300)
+    expect(seen[0]!.budget).toBeLessThan(2_000)
   })
 
-  test('无观测时取 headroom，不使用固定比例', async () => {
-    const seen: number[] = []
-    await compact(input({ projectionBudget: 900, typicalSummaryTokens: null }), async (_p, b) => {
-      seen.push(b)
+  test('无观测时篇幅指引与容量上限均取 headroom，不使用固定比例', async () => {
+    const seen: { prompt: string; budget: number }[] = []
+    await compact(input({ projectionBudget: 900, typicalSummaryTokens: null }), async (p, b) => {
+      seen.push({ prompt: p, budget: b })
       return '摘要'
     })
     // 事实清单优先占用预算，摘要使用剩余部分，因此摘要预算为正且小于总预算。
-    expect(seen[0]!).toBeGreaterThan(0)
-    expect(seen[0]!).toBeLessThan(900)
+    expect(seen[0]!.budget).toBeGreaterThan(0)
+    expect(seen[0]!.budget).toBeLessThan(900)
+    expect(seen[0]!.prompt).toContain('无需逐字计数')
   })
 
-  test('预算随输入的可用空间变化，不由原文长度决定', async () => {
+  test('容量上限随输入的可用空间变化，不由原文长度决定', async () => {
     const seen: number[] = []
     const capture = async (_p: string, b: number) => {
       seen.push(b)
@@ -435,6 +497,26 @@ describe('用户消息只保存在事实清单中', () => {
     expect(r.manifest.facts.userConstraints).toEqual(['按这张图调整布局（含附件）'])
   })
 
+  test('读取进度已列出的路径不重复，其他目录的同名文件与只写文件仍可定位', () => {
+    const facts = {
+      filesTouched: ['a/format.ts', 'b/format.ts', 'receipts/job.txt'],
+      openItems: [],
+      userConstraints: [],
+      filesRead: [{ path: 'a/format.ts', ranges: [[1, 2] as [number, number]], totalLines: 3 }],
+    }
+    const text = projectManifest({
+      revision: 1,
+      summaries: [],
+      compactedMessageCount: 1,
+      facts,
+      createdAt: 0,
+    })[1]!.content
+    expect(text.split('a/format.ts')).toHaveLength(2)
+    expect(text).toContain('a/format.ts：已读第 1–2 行（共 3 行）')
+    expect(text).toContain('涉及文件：b/format.ts、receipts/job.txt')
+    expect(facts.filesTouched).toHaveLength(3)
+  })
+
   test('投影说明写明用户消息所在位置与更改的优先次序', () => {
     const note = projectManifest({
       revision: 1,
@@ -444,7 +526,8 @@ describe('用户消息只保存在事实清单中', () => {
       createdAt: 0,
     })[0]!.content
     expect(note).toContain('用户消息保存在其后的事实清单中')
-    expect(note).toContain('与事实清单中的要求不一致时以该节为准')
+    expect(note).toContain('发生冲突时以较新的用户原文为准')
+    expect(note).toContain('先后不明时按地址回查')
     expect(note).not.toContain('逐字引用的用户原话')
   })
 })
@@ -523,6 +606,13 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(prompts[0]).toContain('按下列各节输出')
       expect(prompts[0]).toContain('## 用户要求的更改与补充\n')
       expect(prompts[1]).toContain('## 用户要求的更改与补充\n')
+      for (const prompt of prompts) {
+        expect(prompt).toContain('检查范围、结果与证据地址')
+        expect(prompt).toContain('版本或修改记录')
+        expect(prompt).toContain('此后影响该结论的变化')
+        expect(prompt).toContain('不推定已通过或版本未变')
+        expect(prompt).toContain('尚需验证的部分和重验条件')
+      }
       expect(r.manifest.summaries).toEqual([
         block('合并后的较早摘要', 'ms_001'),
         blocks[2]!,
@@ -534,7 +624,7 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
      * 失败形状：地址占被合并各块的三成至五成，按 token 预算的一半换算的字数上限只有原文的 15%–30%，
      * 小于地址本身的总长，模型只能删去地址。上限须容纳全部地址，其余叙述减半；输出上限取被合并各块之和。
      */
-    test('合并提示词写明地址的用途，字数上限容纳全部地址并把叙述减半', async () => {
+    test('合并提示词写明地址的用途，以粗略篇幅容纳全部地址与减半叙述且不要求逐字计数', async () => {
       const address = (i: number) =>
         `[message:rn_0mwfr5j2b${String(i).padStart(4, '0')}kl:st_0mwfr5j2b0001c6p${i}]`
       const dense = (from: number) =>
@@ -542,7 +632,7 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
           { length: 30 },
           (_, k) => `- 「模块${from + k}」：发布，无阻断条目。${address(from + k)}`,
         ).join('\n')
-      // 第二段重复引用第一段的一个地址：上限按去重后的地址计。
+      // 第二段重复引用第一段的一个地址：篇幅目标按去重后的地址计。
       const addressed = [
         block(dense(0), 'ms_000'),
         block(`${dense(30)}\n- 复核：${address(0)}`, 'ms_001'),
@@ -565,9 +655,10 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       const occurrences = merged.join('\n').match(/\[message:[^\]]+\]/g)!
       const unique = [...new Set(occurrences)].join('').length
       const narrative = merged.join('').length - occurrences.join('').length
-      expect(merge.prompt).toContain(
-        `整段控制在 ${unique + Math.floor(narrative / 2)} 字以内**，其中原文地址约 ${unique} 字`,
-      )
+      const targetChars = Math.floor((unique + Math.floor(narrative / 2)) / 100) * 100
+      expect(merge.prompt).toContain(`篇幅大致不超过 ${targetChars} 字，无需逐字计数`)
+      expect(merge.prompt).not.toContain('字以内')
+      expect(merge.prompt).not.toContain('其中原文地址约')
       expect(unique).toBeGreaterThan(Math.floor(merged.join('').length * 0.3))
       expect(merge.prompt).toContain('原文只能凭这些地址用 read_history 取回')
       expect(merge.prompt).toContain('几个条目合并为一条时，附上这几条的全部地址')
@@ -576,13 +667,15 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       )
     })
 
-    test('合并产物不小于被合并各块之和时保留原块，新块照常追加', async () => {
+    test('合并产物过长时在目标空间内保存合并块，后续旧块不变并追加新块', async () => {
       const r = await compact(over(), async (p) =>
         isMerge(p) ? '合'.repeat(blocks[0]!.text.length * 3) : '新摘要',
       )
       if (r.status !== 'compacted') throw new Error('应当压缩成功')
-      expect(r.manifest.summaries.slice(0, 3)).toEqual(blocks)
-      expect(r.manifest.summaries[3]!.text).toBe('新摘要')
+      expect(r.manifest.summaries).toHaveLength(3)
+      expect(r.manifest.summaries[0]!.through).toEqual(blocks[1]!.through)
+      expect(r.manifest.summaries[1]).toEqual(blocks[2]!)
+      expect(r.manifest.summaries[2]!.text).toBe('新摘要')
     })
 
     test('合并失败不阻止追加新块', async () => {
@@ -635,29 +728,210 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
         apiKey: 'sk-test',
         baseUrl: 'http://127.0.0.1:9',
       })
-      const trace = createSummaryTrace(persist as never, 'rn_t' as never, 5, adapter, {
+      const settled: { id: string; summaryTextTokens: number | null | undefined }[] = []
+      const usage = {
         inputTokens: 0,
         outputTokens: 0,
         cachedTokens: null,
         cacheWriteTokens: null,
         reasoningTokens: 0,
         cost: 0,
-        currency: 'USD',
-        turns: [],
-      })
+        currency: 'USD' as const,
+        turns: [] as { turnIndex: number }[],
+      }
+      const persistWithSettle = {
+        ...persist,
+        settleRequest: (
+          id: string,
+          _status: string,
+          _u: unknown,
+          _code: string | null,
+          _finish?: string,
+          _msg?: string | null,
+          _anchored?: boolean,
+          _discard?: boolean,
+          summaryTextTokens?: number | null,
+        ) => {
+          settled.push({ id, summaryTextTokens })
+        },
+      }
+      const trace = createSummaryTrace(
+        persistWithSettle as never,
+        'rn_t' as never,
+        5,
+        adapter,
+        usage as never,
+      )
       const r = await compact({ ...over(), trace }, async (p, _budget, t) => {
-        t!.open({
+        const req = {
           model: 'deepseek-flash',
           system: [],
-          messages: [{ role: 'user', content: p }],
+          messages: [{ role: 'user' as const, content: p }],
           tools: [],
           maxOutputTokens: null,
-        })
-        return isMerge(p) ? '合并后的较早摘要' : '新摘要'
+        }
+        // 第一次摘要模拟一次暂时故障重发：两次尝试均属于 turnIndex 5，第二次摘要属于 turnIndex 6。
+        if (isMerge(p)) {
+          const firstAttempt = t!.open(req, adapter, 0)
+          t!.settle(firstAttempt, 'rejected', null, 'provider_unavailable')
+          const retryAttempt = t!.open(req, adapter, 1)
+          t!.settle(
+            retryAttempt,
+            'received',
+            {
+              inputTokens: 100,
+              outputTokens: 40,
+              cachedTokens: null,
+              cacheWriteTokens: null,
+              reasoningTokens: 0,
+              source: 'provider',
+            },
+            null,
+            'stop',
+            null,
+            25,
+          )
+          return '合并后的较早摘要'
+        }
+        const id = t!.open(req, adapter, 0)
+        t!.settle(
+          id,
+          'received',
+          {
+            inputTokens: 200,
+            outputTokens: 60,
+            cachedTokens: null,
+            cacheWriteTokens: null,
+            reasoningTokens: 0,
+            source: 'provider',
+          },
+          null,
+          'stop',
+          null,
+          35,
+        )
+        return '新摘要'
       })
       expect(r.status === 'compacted' && r.summarized).toBe(true)
-      expect(keys).toEqual(['5.0', '6.0'])
+      expect(keys).toEqual(['5.0', '5.1', '6.0'])
       expect(trace.opened).toBe(2)
+      expect(usage.turns.map((item) => item.turnIndex)).toEqual([5, 6])
+      expect(settled).toEqual([
+        { id: 'pr_1', summaryTextTokens: undefined },
+        { id: 'pr_2', summaryTextTokens: 25 },
+        { id: 'pr_3', summaryTextTokens: 35 },
+      ])
+    })
+
+    test('多块旧摘要远超预算（含大量原文地址）时合并全部旧块并按目标空间收敛，不再报 no_headroom', async () => {
+      const addr = (i: number) =>
+        `[action:rn_0mx8ubxtw${String(i).padStart(4, '0')}aa:st_0mx8ubxtw0001bb${i}]`
+      const giant = (label: string, base: number) =>
+        `${label}：` +
+        Array.from(
+          { length: 80 },
+          (_, k) => `- 阶段记录 ${base + k}，已核对旧实现与中间产物。${addr(base + k)}`,
+        ).join('\n')
+      const legacyBlocks = [
+        block(giant('第一阶段', 0), 'ms_000'),
+        block(giant('第二阶段', 100), 'ms_001'),
+        block(giant('第三阶段', 200), 'ms_002'),
+      ]
+      const prompts: string[] = []
+      const r = await compact(
+        input({
+          previous: withBlocks(legacyBlocks),
+          projectionBudget: 3_000,
+          condensedRegionTokens: 80_000,
+        }),
+        async (p) => {
+          prompts.push(p)
+          return isMerge(p) ? '收敛后的历史摘要（仅留生效约束与未完成项）。' : '本段新摘要'
+        },
+      )
+      if (r.status !== 'compacted') throw new Error('应当压缩成功')
+      expect(r.summarized).toBe(true)
+      expect(prompts).toHaveLength(2)
+      // 剩余尾段本身已超目标空间，必须一次合并全部三段旧块。
+      expect(prompts[0]).toContain('第一阶段')
+      expect(prompts[0]).toContain('第二阶段')
+      expect(prompts[0]).toContain('第三阶段')
+      expect(prompts[0]).toContain('只必须保留未完成项、生效约束与最终产物的原文地址')
+      expect(r.manifest.summaries).toEqual([
+        block('收敛后的历史摘要（仅留生效约束与未完成项）。', 'ms_002'),
+        block('本段新摘要', 'ms_004'),
+      ])
+    })
+
+    test('单块旧摘要远超预算时支持重压收敛，腾出空间后成功写出新摘要', async () => {
+      const single = block(`旧版超长单块摘要：${'详细排查过程记录。'.repeat(500)}`, 'ms_001')
+      const prompts: string[] = []
+      const budgets: number[] = []
+      const r = await compact(
+        input({
+          previous: withBlocks([single]),
+          projectionBudget: 3_000,
+          condensedRegionTokens: 80_000,
+        }),
+        async (p, budget) => {
+          prompts.push(p)
+          budgets.push(budget)
+          return prompts.length === 1 ? '精简后的历史摘要' : '新一段摘要'
+        },
+      )
+      if (r.status !== 'compacted') throw new Error('应当压缩成功')
+      expect(r.summarized).toBe(true)
+      expect(prompts).toHaveLength(2)
+      expect(prompts[0]).toContain('精简重压为一段')
+      expect(budgets[0]).toBeGreaterThan(0)
+      expect(budgets[0]).toBeLessThan(1_500)
+      expect(prompts[0]).toContain('篇幅大致不超过 ')
+      expect(prompts[0]).toContain('无需逐字计数')
+      expect(prompts[0]).not.toContain('字以内')
+      expect(prompts[0]).not.toContain('token）')
+      expect(r.manifest.summaries).toEqual([
+        block('精简后的历史摘要', 'ms_001'),
+        block('新一段摘要', 'ms_004'),
+      ])
+    })
+
+    test('收纳已到达折叠线且旧摘要必须缩短时，保留模型错误，不误报没有空间', async () => {
+      const stalled = input({
+        projectionBudget: 3_000,
+        previous: {
+          ...withBlocks([block('旧摘要。'.repeat(3_000), 'ms_001')]),
+          condensedThrough: { messageId: 'ms_004' as MessageId },
+        },
+      })
+      const r = await compact(stalled, async () => {
+        throw new Error('接口拒绝摘要请求')
+      })
+      expect(r).toEqual({
+        status: 'failed',
+        reasonCode: 'summary_error',
+        message: '接口拒绝摘要请求',
+      })
+      const retry = await compact(stalled, ok)
+      expect(retry.status === 'compacted' && retry.summarized).toBe(true)
+      if (retry.status === 'compacted') expect(summaryCutOf(retry.manifest)).toEqual(stalled.fold)
+    })
+
+    test('清空旧块后仍无空间容纳新摘要时跳过合并调用，直接返回 no_headroom', async () => {
+      let calls = 0
+      const r = await compact(
+        input({
+          previous: withBlocks(blocks),
+          projectionBudget: 0,
+          condensedRegionTokens: 50_000,
+        }),
+        async () => {
+          calls++
+          return '不应被调用'
+        },
+      )
+      expect(calls).toBe(0)
+      expect(r.status === 'compacted' && r.summarized).toBe(false)
+      expect(r.status === 'compacted' && r.reasonCode).toBe('no_headroom')
     })
   })
 })
@@ -679,8 +953,7 @@ describe('「必须更小」检查', () => {
 })
 
 /**
- * 「在预算内」检查：摘要超出事实清单之外的剩余预算时作废摘要段。
- * 摘要段作废时按 `summaryFailed` 处理：收纳线可前移则前移，旧摘要与事实原样沿用。
+ * 完整返回的超长正文不再触发第二次生成；约束投影长度，原始记录和完整草稿仍可读取。
  */
 describe('「在预算内」检查', () => {
   const previous: CompactionManifest = {
@@ -693,28 +966,342 @@ describe('「在预算内」检查', () => {
   }
   const tooLong = async () => '摘'.repeat(20_000)
 
-  test('被替换的区域很大时，远超预算的摘要同样不采用', async () => {
+  test('旧单块已无追加空间：短输入一次生成交接，失败不丢旧摘要', async () => {
+    const old = {
+      ...previous,
+      summaries: [
+        { text: '旧凭证编号 Z_1。'.repeat(2000), through: previous.summaries[0]!.through },
+      ],
+    }
+    const config = input({
+      previous: old,
+      projectionBudget: 3000,
+      contextWindow: 1_048_576,
+      condensedRegionTokens: 50_000,
+    })
+    const calls: string[] = []
+    const result = await compact(config, async (p) => {
+      calls.push(p)
+      return '旧凭证 Z_1；认证模块已改写。'
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('Z_1')
+    expect(calls[0]).toContain('auth/token.ts')
+    expect(result.status === 'compacted' && result.manifest.summaries).toHaveLength(1)
+    const failure = await compact(config, async () => null)
+    expect(failure.status === 'compacted' && failure.manifest.summaries).toEqual(old.summaries)
+  })
+
+  test('两块旧摘要超出上限且余量安全时一次合并交接，失败时保留原块', async () => {
+    const mk = (idx: number, repeat: number) => ({
+      text:
+        `## 用户要求的更改与补充\n按 [message:ms_${idx}] 保持阈值 ${idx * 10}。\n` +
+        `## 已完成与产出\n产出 src/out_${idx}.ts [action:rn_${idx}:1]。\n` +
+        `## 关键发现与结论\n引用格式示例：[action:…]。${`第 ${idx} 阶段核实结论与边界条件。`.repeat(repeat)}`,
+      through: { messageId: `ms_00${idx}` as MessageId },
+    })
+    const twoBlocks = [mk(1, 65), mk(2, 65)]
+    const prevTwo: CompactionManifest = {
+      ...previous,
+      revision: 2,
+      summaries: twoBlocks,
+      condensedThrough: twoBlocks[1]!.through,
+    }
+    const cfg = input({
+      previous: prevTwo,
+      projectionBudget: 3_000,
+      contextWindow: 400_000,
+      typicalSummaryTokens: 2_000,
+      condensedRegionTokens: 25_000,
+      todos: '- [in_progress] 核对认证重构收尾',
+    })
+    const prompts: string[] = []
+    const r = await compact(cfg, async (p) => {
+      prompts.push(p)
+      return (
+        '## 用户要求的更改与补充\n按 [message:ms_1] [message:ms_2] 与 [message:ms_001] 保留规则。\n' +
+        '## 已完成与产出\n产出 src/out_1.ts [action:rn_1:1]、src/out_2.ts 与 src/auth/token.ts [action:rn_1:2]。'
+      )
+    })
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('### 第 1 段')
+    expect(prompts[0]).toContain('### 第 2 段')
+    expect(prompts[0]).toContain('[message:ms_1]')
+    expect(prompts[0]).toContain('[action:rn_2:1]')
+    expect(prompts[0]).toContain('auth/token.ts')
+    expect(prompts[0]).toContain('read_history')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toHaveLength(1)
+    expect(r.manifest.summaries[0]!.through).toEqual({ messageId: 'ms_004' as MessageId })
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_1:1]')
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_2:1]')
+    expect(r.manifest.summaries[0]!.text.match(/\[action:rn_1:1\]/g)).toHaveLength(1)
+    expect(r.manifest.summaries[0]!.text).not.toContain('[action:…]')
+    expect(estimateMessages(projectManifest(r.manifest), DEFAULT_DENSITY)).toBeLessThanOrEqual(
+      3_000,
+    )
+
+    const failed = await compact(cfg, async () => null)
+    expect(failed.status === 'compacted' && failed.summarized === false).toBe(true)
+    if (failed.status === 'compacted') expect(failed.manifest.summaries).toEqual(twoBlocks)
+  })
+
+  test('多块旧摘要未超出上限时不触发单次合并，保留旧块前缀', async () => {
+    const smallBlocks = [
+      { text: '第一段摘要 [message:ms_000]', through: { messageId: 'ms_000' as MessageId } },
+      { text: '第二段摘要 [message:ms_001]', through: { messageId: 'ms_001' as MessageId } },
+    ]
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: {
+          ...previous,
+          summaries: smallBlocks,
+          condensedThrough: smallBlocks[1]!.through,
+        },
+        projectionBudget: 6_000,
+        contextWindow: 400_000,
+        condensedRegionTokens: 25_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return '第三段新增摘要'
+      },
+    )
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('本次只为以下执行记录写新的一段')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toEqual([
+      ...smallBlocks,
+      { text: '第三段新增摘要', through: { messageId: 'ms_004' as MessageId } },
+    ])
+  })
+
+  test('三块旧摘要含可保留近端尾块时维持局部合并，不改写近端尾块', async () => {
+    const mkText = (label: string, repeat: number) =>
+      `${label}：${'这一段记录了较早的执行过程与结论。'.repeat(repeat)}`
+    const threeBlocks = [
+      { text: mkText('第一段', 100), through: { messageId: 'ms_000' as MessageId } },
+      { text: mkText('第二段', 100), through: { messageId: 'ms_001' as MessageId } },
+      { text: mkText('第三段近端保留', 12), through: { messageId: 'ms_002' as MessageId } },
+    ]
+    const bigSize = estimateText(threeBlocks[0]!.text, DEFAULT_DENSITY)
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: {
+          ...previous,
+          summaries: threeBlocks,
+          condensedThrough: threeBlocks[2]!.through,
+        },
+        projectionBudget: 4 * bigSize,
+        contextWindow: 400_000,
+        condensedRegionTokens: 50_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return p.includes('把它们合并为一段') ? '合并前两段后的摘要' : '新增一段摘要'
+      },
+    )
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toContain('把它们合并为一段')
+    expect(prompts[0]).not.toContain('第三段近端保留')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toEqual([
+      { text: '合并前两段后的摘要', through: { messageId: 'ms_001' as MessageId } },
+      threeBlocks[2]!,
+      { text: '新增一段摘要', through: { messageId: 'ms_004' as MessageId } },
+    ])
+  })
+
+  test('多块旧摘要合计输入超出安全上限时退回两阶段合并', async () => {
+    const hugeBlocks = [
+      { text: '较早详细结论。'.repeat(7_500), through: { messageId: 'ms_000' as MessageId } },
+      { text: '中期详细结论。'.repeat(7_500), through: { messageId: 'ms_001' as MessageId } },
+    ]
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: { ...previous, summaries: hugeBlocks, condensedThrough: hugeBlocks[1]!.through },
+        projectionBudget: 4_000,
+        contextWindow: 1_000_000,
+        condensedRegionTokens: 120_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return p.includes('把它们合并为一段') ? '收敛后的旧摘要' : '本段新摘要'
+      },
+    )
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toContain('把它们合并为一段')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toEqual([
+      { text: '收敛后的旧摘要', through: { messageId: 'ms_001' as MessageId } },
+      { text: '本段新摘要', through: { messageId: 'ms_004' as MessageId } },
+    ])
+  })
+
+  test('新增执行记录包含大量工具地址且历史分位数较小时，仍执行单次合并并补齐单旧块地址', async () => {
+    const mk = (idx: number, repeat: number) => ({
+      text:
+        `## 用户要求的更改与补充\n按 [message:ms_${idx}] 保持阈值 ${idx * 10}。\n` +
+        `## 已完成与产出\n产出 src/out_${idx}.ts [action:rn_${idx}:1]。\n` +
+        `## 关键发现与结论\n${'阶段核实结论。'.repeat(repeat)}`,
+      through: { messageId: `ms_00${idx}` as MessageId },
+    })
+    const manyActions: CompactionAction[] = Array.from({ length: 51 }, (_, i) => ({
+      afterMessages: 1,
+      stepId: `rn_fold:st_0000000${String(i).padStart(4, '0')}`,
+      tool: 'read_file',
+      status: 'success',
+      actionKind: 'read',
+      category: 'files',
+      target: `src/module_${i}.ts`,
+      summary: `读取模块 ${i}`,
+    }))
+    const twoBlocks = [mk(1, 140), mk(2, 140)]
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: {
+          ...previous,
+          revision: 2,
+          summaries: twoBlocks,
+          condensedThrough: twoBlocks[1]!.through,
+        },
+        actions: manyActions,
+        projectionBudget: 3_500,
+        contextWindow: 1_048_576,
+        typicalSummaryTokens: 300,
+        condensedRegionTokens: 30_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return '## 已完成与产出\n两段旧结论与新记录已合并。'
+      },
+    )
+    expect(prompts).toHaveLength(1)
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toHaveLength(1)
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_1:1]')
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_2:1]')
+
+    // 单块旧摘要被单次合并替换时同样补齐缺失的真实原文地址。
+    const singlePrompts: string[] = []
+    const single = await compact(
+      input({
+        previous: {
+          ...previous,
+          revision: 2,
+          summaries: [mk(9, 250)],
+          condensedThrough: { messageId: 'ms_009' as MessageId },
+        },
+        projectionBudget: 3_500,
+        contextWindow: 1_048_576,
+        typicalSummaryTokens: 300,
+        condensedRegionTokens: 30_000,
+      }),
+      async (p) => {
+        singlePrompts.push(p)
+        return '## 已完成与产出\n单旧块与新记录已合并。'
+      },
+    )
+    expect(singlePrompts).toHaveLength(1)
+    if (single.status !== 'compacted' || !single.summarized) throw new Error(JSON.stringify(single))
+    expect(single.manifest.summaries[0]!.text).toContain('[message:ms_9]')
+    expect(single.manifest.summaries[0]!.text).toContain('[action:rn_9:1]')
+  })
+
+  test('多块旧摘要原文地址占输出预算过半时退回两阶段合并', async () => {
+    const addr = (i: number) =>
+      `[action:rn_0mx8ubxtw${String(i).padStart(4, '0')}aa:st_0mx8ubxtw0001bb${i}]`
+    const denseBlock = (base: number) =>
+      Array.from({ length: 60 }, (_, k) => `- 条目 ${base + k} ${addr(base + k)}`).join('\n')
+    const denseBlocks = [
+      { text: denseBlock(0), through: { messageId: 'ms_000' as MessageId } },
+      { text: denseBlock(100), through: { messageId: 'ms_001' as MessageId } },
+    ]
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: {
+          ...previous,
+          summaries: denseBlocks,
+          condensedThrough: denseBlocks[1]!.through,
+        },
+        projectionBudget: 2_500,
+        contextWindow: 400_000,
+        condensedRegionTokens: 80_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return p.includes('把它们合并为一段') ? '保留关键地址的历史摘要' : '本段新摘要'
+      },
+    )
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toContain('把它们合并为一段')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toEqual([
+      { text: '保留关键地址的历史摘要', through: { messageId: 'ms_001' as MessageId } },
+      { text: '本段新摘要', through: { messageId: 'ms_004' as MessageId } },
+    ])
+  })
+
+  test('新摘要超长：一次生成，保留完整条目、原始地址与全文引用', async () => {
+    const body = `## 已完成与产出\n- ${'长条目'.repeat(5000)}\n## 当前状态与未解决\n- 未完成项：等待检查 [action:rn_1:1]。`
+    let calls = 0
+    let archived = ''
+    const result = await compact(
+      input({
+        projectionBudget: 1000,
+        condensedRegionTokens: 50000,
+        summarySink: {
+          land: ({ body }) => {
+            archived = new TextDecoder().decode(body)
+            return { resourceId: 'rs_example', contentHash: 'hash' }
+          },
+        },
+      }),
+      async () => {
+        calls++
+        return body
+      },
+    )
+    if (result.status !== 'compacted' || !result.summarized) throw new Error(JSON.stringify(result))
+    const text = result.manifest.summaries.at(-1)!.text
+    expect(calls).toBe(1)
+    expect(archived).toBe(body)
+    expect(text).toContain('read_resource rs_example')
+    expect(text).toContain('## 当前状态与未解决\n- 未完成项：等待检查 [action:rn_1:1]。')
+    expect(text).not.toContain('长条目')
+    expect(estimateMessages(projectManifest(result.manifest), DEFAULT_DENSITY)).toBeLessThanOrEqual(
+      1000,
+    )
+  })
+
+  test('超长无分隔段落不截半句，能按原文地址回查', async () => {
     const r = await compact(
       input({ projectionBudget: 1_000, condensedRegionTokens: 50_000 }),
       tooLong,
     )
-    expect(r.status === 'compacted' && r.summarized).toBe(false)
-    expect(r.status === 'compacted' && r.reasonCode).toBe('over_budget')
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries.at(-1)!.text).toContain('[message:ms_004]')
+    expect(estimateMessages(projectManifest(r.manifest), DEFAULT_DENSITY)).toBeLessThanOrEqual(1000)
   })
 
-  test('摘要段作废、收纳线可前移：旧摘要与事实不变，收纳线推进到折叠线', async () => {
+  test('新块超长时已保留的旧摘要不改写，两条边界一同前移', async () => {
     const r = await compact(
       input({ previous, projectionBudget: 1_000, condensedRegionTokens: 50_000 }),
       tooLong,
     )
     if (r.status !== 'compacted') throw new Error('收纳线应当前移')
-    expect(r.manifest.summaries).toEqual(previous.summaries)
-    expect(r.manifest.facts).toEqual(previous.facts)
-    expect(summaryCutOf(r.manifest)).toEqual({ messageId: 'ms_001' as MessageId })
+    expect(r.manifest.summaries[0]).toEqual(previous.summaries[0])
+    expect(r.summarized).toBe(true)
+    expect(summaryCutOf(r.manifest)).toEqual({ messageId: 'ms_004' as MessageId })
     expect(r.manifest.condensedThrough).toEqual({ messageId: 'ms_004' as MessageId })
   })
 
-  test('摘要段作废且收纳线无法前移：本次失败，不写入新 manifest', async () => {
+  test('收纳线无法再前移时，超长正文仍可推进摘要线', async () => {
     const r = await compact(
       input({
         previous: { ...previous, condensedThrough: { messageId: 'ms_004' as MessageId } },
@@ -723,8 +1310,10 @@ describe('「在预算内」检查', () => {
       }),
       tooLong,
     )
-    expect(r.status).toBe('failed')
-    expect(r.status === 'failed' && r.reasonCode).toBe('over_budget')
+    expect(r.status === 'compacted' && r.summarized).toBe(true)
+    expect(r.status === 'compacted' && summaryCutOf(r.manifest)).toEqual({
+      messageId: 'ms_004' as MessageId,
+    })
   })
 })
 
@@ -792,6 +1381,26 @@ describe('摘要写满所给预算', () => {
 })
 
 describe('中断即丢弃', () => {
+  test('开始前已中断：不进入摘要器，收纳与摘要均不产生候选版本', async () => {
+    const outcomes = []
+    let requests = 0
+    for (const condenseOnly of [true, false]) {
+      outcomes.push(
+        await compact(
+          input({ condenseOnly }),
+          async () => {
+            requests++
+            return '正文'
+          },
+          AbortSignal.abort(),
+        ),
+      )
+    }
+    expect({ requests, outcomes }).toEqual({
+      requests: 0,
+      outcomes: [{ status: 'aborted' }, { status: 'aborted' }],
+    })
+  })
   test('摘要调用抛出 AbortError 时返回 aborted，不写入任何记录', async () => {
     const r = await compact(input(), async () => {
       throw new DOMException('已中断', 'AbortError')
@@ -884,7 +1493,7 @@ describe('事实包必须逐字保留，不经过模型', () => {
     expect(r.manifest.facts.filesTouched).toEqual(['src/auth/token.ts', 'report.docx'])
   })
 
-  test('全部用户消息逐字进入事实包，约束排在前面', async () => {
+  test('全部用户消息逐字进入事实包，展示顺序与原话一致', async () => {
     const r = await compact(
       input({
         messages: [
@@ -898,7 +1507,7 @@ describe('事实包必须逐字保留，不经过模型', () => {
     )
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
     const kept = r.manifest.facts.userConstraints
-    expect(kept).toEqual(['不要动 legacy/ 目录', '继续，看看 src/a.ts'])
+    expect(kept).toEqual(['继续，看看 src/a.ts', '不要动 legacy/ 目录'])
   })
 
   /**
@@ -973,12 +1582,13 @@ describe('事实包必须逐字保留，不经过模型', () => {
   test('落盘定位符逐条收录，压缩后仍可调用 read_resource', async () => {
     const r = await compact(
       input({
-        actions: [{ ...actions[0]!, resourceId: 'rs_abc' }],
+        actions: [{ ...actions[0]!, resourceIds: ['rs_abc', 'rs_err'] }],
       }),
       ok,
     )
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
     expect(r.manifest.facts.resources?.join('')).toContain('rs_abc')
+    expect(r.manifest.facts.resources?.join('')).toContain('rs_err')
   })
 
   test('增量压缩合并旧事实：早期约束不随新一次压缩消失', async () => {
@@ -1141,7 +1751,7 @@ describe('投影', () => {
       '[此处是被压缩的早期对话摘要]\n\n重构认证模块，已改完 token.ts\n\n' +
         '（摘要是历史记录，其中的任务状态是被压缩的那一段结束时的状态；摘要分为多段时按时间先后排列，' +
         '同一事项以最后一段为准；当前要做的事项以待办清单为准。用户消息保存在其后的事实清单中，长消息为摘录；' +
-        '「用户要求的更改与补充」记录用户的更改与长消息中的要求，与事实清单中的要求不一致时以该节为准；' +
+        '「用户要求的更改与补充」记录更改与摘录未含的要求；发生冲突时以较新的用户原文为准，先后不明时按地址回查；' +
         '「未完成的目标」是待办清单之外尚未完成的目标。' +
         '摘要中的 [message:…] / [action:…] 是原文地址，需要原文时用 read_history 取回。）',
     )
@@ -1185,5 +1795,199 @@ describe('投影', () => {
       facts: { filesTouched: [], openItems: [], userConstraints: [] },
     })
     expect(empty[1]!.content.trim().length).toBeGreaterThan(0)
+  })
+})
+
+describe('要求更正与活动任务恢复保障', () => {
+  test('预算筛选不改变新旧值、已完成项和待办的原始先后，后续摘要不重排', async () => {
+    const lines = [
+      '印样为 P-OLD。',
+      '底纸 T-A 与边距 T-B 待核。',
+      '改为 P-NEW，旧印样作废。',
+      '底纸 T-A 已结清，剩余 T-B。',
+    ]
+    const first = await compact(
+      input({ messages: lines.map((s, i) => msg(i + 1, 'user', s)), actions: [] }),
+      ok,
+    )
+    if (first.status !== 'compacted') throw new Error('应写入摘要')
+    expect(first.manifest.facts.userConstraints).toEqual(lines)
+    const next = await compact(
+      input({
+        previous: first.manifest,
+        messages: [msg(5, 'user', '优先检查边距。')],
+        fold: { messageId: 'ms_005' as MessageId },
+        actions: [],
+      }),
+      ok,
+    )
+    if (next.status !== 'compacted') throw new Error('应追加摘要')
+    expect(next.manifest.facts.userConstraints).toEqual([...lines, '优先检查边距。'])
+  })
+
+  test('受预算限制未入清单的短消息明确标注，摘要器可区分已保存的原话', async () => {
+    const msgs = Array.from({ length: 20 }, (_, i) =>
+      msg(i + 1, 'user', `已核对项目 ${i}，编号 ITEM-${i}。`),
+    )
+    let prompt = ''
+    const r = await compact(
+      input({ messages: msgs, actions: [], projectionBudget: 450 }),
+      async (p) => {
+        prompt = p
+        return '已交接。'
+      },
+    )
+    if (r.status !== 'compacted' || !r.summarized) throw new Error('应写入摘要')
+    expect(r.manifest.facts.userConstraints.length).toBeGreaterThan(0)
+    expect(r.manifest.facts.userConstraints.length).toBeLessThan(msgs.length)
+    for (const m of msgs) {
+      const who = r.manifest.facts.userConstraints.includes(m.content)
+        ? '用户'
+        : '用户（未入事实清单）'
+      expect(prompt).toContain(`[message:${m.id}] ${who}：${m.content}`)
+    }
+  })
+
+  test('连续压缩时交接从清单移除的旧事实，不重复提供仍保留的旧事实', async () => {
+    const older = '边距复核 T-E58DEE 仍待办理。'
+    const first = await compact(
+      input({ messages: [msg(1, 'user', older), msg(2, 'user', '不要重启。')], actions: [] }),
+      async () => '已登记。',
+    )
+    if (first.status !== 'compacted' || !first.summarized) throw new Error('应写入首段摘要')
+    expect(first.manifest.facts.userConstraints).toContain(older)
+    let prompt = ''
+    const next = await compact(
+      input({
+        previous: first.manifest,
+        projectionBudget: 650,
+        fold: { messageId: 'ms_044' as MessageId },
+        messages: Array.from({ length: 40 }, (_, i) => msg(i + 5, 'user', `印样 P-${i} 已归档。`)),
+        actions: [],
+      }),
+      async (p) => {
+        prompt = p
+        return '已接续旧清单。'
+      },
+    )
+    if (next.status !== 'compacted' || !next.summarized) throw new Error('应写入下一段摘要')
+    expect(next.manifest.facts.userConstraints).not.toContain(older)
+    expect(next.manifest.facts.userConstraints).toContain('不要重启。')
+    const records = prompt.split('执行记录：\n').at(-1)!
+    expect(records).toContain(older)
+    expect(records).not.toContain('不要重启。')
+    expect(records.indexOf(older)).toBeLessThan(records.indexOf('[message:ms_005]'))
+  })
+
+  test('更正后的条件识别为约束并按时间顺序排在旧禁令之后，预算紧张时优先保留新条件', async () => {
+    let prompt = ''
+    const r = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          msg(2, 'user', '顺便查看日志输出是否包含告警'),
+          msg(3, 'user', '改为：测试通过后提交'),
+        ],
+        actions: [],
+        projectionBudget: 350,
+      }),
+      async (p) => {
+        prompt = p
+        return '摘要正文'
+      },
+    )
+    if (r.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(r.manifest.facts.userConstraints).toContain('改为：测试通过后提交')
+    expect(prompt).toContain('生效中的条件与授权优先于已作废的旧禁令')
+
+    // 预算充足时两条约束均保留且按时间顺序排列：新条件位于旧禁令之后。
+    const full = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          msg(2, 'user', '改为：测试通过后提交'),
+        ],
+        actions: [],
+        projectionBudget: 1500,
+      }),
+      ok,
+    )
+    if (full.status !== 'compacted') throw new Error('应当压缩成功')
+    const list = full.manifest.facts.userConstraints
+    expect(list.indexOf('只改 src/a.ts，不要提交')).toBeLessThan(
+      list.indexOf('改为：测试通过后提交'),
+    )
+  })
+
+  test('进行中的后台任务编号优先保留于事实清单与投影中，收到结束回执或停止后核销', async () => {
+    const prompts: string[] = []
+    const first = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          ...Array.from({ length: 12 }, (_, i) =>
+            msg(10 + i, 'user', `补充说明编号 ${i}，记录当前排查现象与背景材料。`),
+          ),
+        ],
+        actions: [
+          {
+            stepId: 'rn_1:st_1',
+            tool: 'run_command',
+            status: 'success',
+            actionKind: 'run',
+            category: null,
+            target: 'bun test',
+            summary: '命令已转入后台运行（任务编号 cmd_t1）',
+            task: { id: 'cmd_t1', state: 'active', label: 'cmd_t1（run_command bun test）' },
+          },
+        ],
+        projectionBudget: 420,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return '摘要一'
+      },
+    )
+    if (first.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(first.manifest.facts.activeTasks).toEqual(['cmd_t1（run_command bun test）'])
+    expect(prompts[0]).toContain('后台任务=cmd_t1（进行中，尚未结束）')
+    expect(projectManifest(first.manifest)[1]!.content).toContain(
+      '进行中的任务（尚未结束，不得记为已完成，不得重复启动）',
+    )
+    expect(projectManifest(first.manifest)[1]!.content).toContain('cmd_t1（run_command bun test）')
+
+    // 后续压缩在未收到结束信号前持续保留活动编号。
+    const second = await compact(
+      input({
+        previous: first.manifest,
+        fold: { messageId: 'ms_030' as MessageId },
+        messages: [msg(30, 'user', '改为：测试通过后提交')],
+        actions: [],
+        projectionBudget: 2000,
+      }),
+      ok,
+    )
+    if (second.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(second.manifest.facts.activeTasks).toEqual(['cmd_t1（run_command bun test）'])
+
+    // 收到结束回执后自动核销，且回执正文不污染用户约束列表。
+    const third = await compact(
+      input({
+        previous: second.manifest,
+        fold: { messageId: 'ms_040' as MessageId },
+        messages: [
+          {
+            ...msg(40, 'user', '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功，耗时 12 秒'),
+            origin: 'command',
+          },
+        ],
+        actions: [],
+        projectionBudget: 2000,
+      }),
+      ok,
+    )
+    if (third.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(third.manifest.facts.activeTasks).toBeUndefined()
+    expect(third.manifest.facts.userConstraints.join('\n')).not.toContain('[后台任务回执]')
   })
 })

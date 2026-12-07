@@ -34,17 +34,37 @@ export function requestPersistence(store: Store, config: QyConfig) {
     markRequestFirstEvent: (id) => markProviderRequestFirstEvent(store, id as never),
     markRequestContent: (id, at, kind, visible) =>
       markProviderRequestContent(store, id as never, at, kind, visible),
-    settleRequest: (id, status, usage, errorCode, finishReason, errorMessage, anchored) =>
-      settleProviderRequest(
-        store,
-        id as never,
-        status,
-        usage,
-        errorCode,
-        finishReason,
-        errorMessage == null ? null : clean(errorMessage),
-        anchored,
-      ),
+    settleRequest: (
+      id,
+      status,
+      usage,
+      errorCode,
+      finishReason,
+      errorMessage,
+      anchored,
+      discardOutput,
+      summaryTextTokens,
+    ) =>
+      store.tx(() => {
+        if (discardOutput) {
+          store.db
+            .query(`UPDATE steps SET status = 'failure'
+            WHERE run_id = (SELECT run_id FROM provider_requests WHERE id = ?)
+              AND provider_batch_id = ? AND kind IN ('thinking', 'text')`)
+            .run(id, id)
+        }
+        settleProviderRequest(
+          store,
+          id as never,
+          status,
+          usage,
+          errorCode,
+          finishReason,
+          errorMessage == null ? null : clean(errorMessage),
+          anchored,
+          summaryTextTokens ?? null,
+        )
+      }),
     recordRequestDiagnostic: (id, diagnostic) =>
       recordProviderRequestDiagnostic(store, id as never, {
         ...diagnostic,
@@ -58,11 +78,15 @@ export function requestPersistence(store: Store, config: QyConfig) {
               },
             }
           : {}),
-        causes: diagnostic.causes.map((cause) => ({
-          name: clean(cause.name),
-          code: cause.code === null ? null : clean(cause.code),
-          message: clean(cause.message),
-        })),
+        ...(diagnostic.causes
+          ? {
+              causes: diagnostic.causes.map((cause) => ({
+                name: clean(cause.name),
+                code: cause.code === null ? null : clean(cause.code),
+                message: clean(cause.message),
+              })),
+            }
+          : {}),
       }),
   } satisfies Pick<
     LoopPersistence,

@@ -5,7 +5,6 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
-  COMPACT_PERCENT_DEFAULT,
   COMPACT_TIERS,
   compactPercentOf,
   compactPercentProblems,
@@ -27,23 +26,31 @@ describe('窗口分档', () => {
     expect(compactTierOf(0).label).toBe('256K')
   })
 
-  test('各档范围：1M 与 500K 为 30–80，256K 为 60–80', () => {
-    expect(COMPACT_TIERS.map((t) => [t.key, t.label, t.min, t.max])).toEqual([
-      ['large', '1M', 30, 80],
-      ['medium', '500K', 30, 80],
-      ['small', '256K', 60, 80],
+  test('各档范围与默认值：1M 为 30–80 默认 40，500K 为 30–80 默认 80，256K 为 60–80 默认 80', () => {
+    expect(COMPACT_TIERS.map((t) => [t.key, t.label, t.min, t.max, t.default])).toEqual([
+      ['large', '1M', 30, 80, 40],
+      ['medium', '500K', 30, 80, 80],
+      ['small', '256K', 60, 80, 80],
     ])
   })
 })
 
 describe('按档取设置值', () => {
-  test('只取窗口所在档的值，缺少该档时为 80', () => {
+  test('只取窗口所在档的值，缺省时 1M 档为 40，其余档为 80', () => {
     const setting = { large: 50, small: 65 }
     expect(compactPercentOf(1_000_000, setting)).toBe(50)
-    expect(compactPercentOf(500_000, setting)).toBe(COMPACT_PERCENT_DEFAULT)
+    expect(compactPercentOf(500_000, setting)).toBe(80)
     expect(compactPercentOf(262_144, setting)).toBe(65)
-    expect(compactPercentOf(1_000_000, undefined)).toBe(80)
-    expect(compactPercentOf(200_000, {})).toBe(80)
+    for (const window of [1_050_000, 1_000_000, 800_000]) {
+      expect(compactPercentOf(window, undefined)).toBe(40)
+      expect(compactPercentOf(window, {})).toBe(40)
+      expect(compactPercentOf(window, { large: 80 })).toBe(80)
+    }
+    for (const window of [500_000, 400_000, 256_000, 200_000, 128_000]) {
+      expect(compactPercentOf(window, undefined)).toBe(80)
+      expect(compactPercentOf(window, {})).toBe(80)
+      expect(compactPercentOf(window, { medium: 40, small: 60 })).toBe(window >= 300_000 ? 40 : 60)
+    }
   })
 })
 

@@ -58,8 +58,8 @@ import {
   ProviderError,
   streamErrorOf,
 } from '../errors.ts'
+import { estimateRequestForSpec, wireToolsForVariant } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
-import { estimateRequest } from '../tokens.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
@@ -73,7 +73,8 @@ import type {
 } from '../types.ts'
 import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
-import { normalizeBaseUrl, restoreStrictCalls, sendsStrict, strictify } from './openai-compat.ts'
+import { normalizeBaseUrl, restoreStrictCalls } from './openai-compat.ts'
+import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
 
 export class OpenAIResponsesAdapter implements LlmAdapter {
@@ -108,7 +109,11 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
     const body = this.buildBody(req)
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, this.spec.density) }
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequestForSpec(req, this.spec),
+      wirePrefix: fingerprintWireBody(this.kind, body),
+    }
 
     const usage: ProviderUsage = {
       inputTokens: 0,
@@ -570,15 +575,7 @@ export function buildTools(
   tools: ToolSchema[],
   schema: ModelSpec['chatToolSchema'] = 'openai_strict',
 ): Record<string, unknown>[] {
-  return [...tools]
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    .map((t) => ({
-      type: 'function',
-      name: t.name,
-      description: t.description,
-      parameters: sendsStrict(t, schema) ? strictify(t.parameters) : t.parameters,
-      ...(sendsStrict(t, schema) ? { strict: true } : {}),
-    }))
+  return wireToolsForVariant(tools, `openai_responses:${schema}`)
 }
 
 // ───────────────────────── 响应解析 ─────────────────────────

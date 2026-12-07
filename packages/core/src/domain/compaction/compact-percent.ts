@@ -1,11 +1,12 @@
 /**
- * 自动压缩的触发比例：按模型窗口分三档，每档一个整数百分比，缺省为 `COMPACT_PERCENT_DEFAULT`。
+ * 自动压缩的触发比例：按模型窗口分三档，每档一个整数百分比，缺省取各档的 `default`
+ * （1M 档为 40，500K 与 256K 档为 80）。
  *
  * 设置页的滑块范围、配置校验与运行侧的解析都取自本文件。不要在别处另写范围：两处分别定义时，
  * 设置页可以保存一个运行侧拒绝的值。
  */
 
-/** 配置中的三档取值，键为档名。缺少的档取 `COMPACT_PERCENT_DEFAULT`。 */
+/** 配置中的三档取值，键为档名。缺少的档取所在档的 `default`。 */
 export interface CompactPercentSetting {
   large?: number
   medium?: number
@@ -24,10 +25,11 @@ export interface CompactTier {
   min: number
   /** 可选的最大百分比。 */
   max: number
+  /** 未配置本档时的默认触发比例；已保存的比例不随默认值改变。 */
+  default: number
 }
 
-/** 缺省比例，也是各档的上限。比例为该值时触发线为窗口的 80%，尾部保留量为窗口的 1/4。 */
-export const COMPACT_PERCENT_DEFAULT = 80
+const COMPACT_PERCENT_MAX = 80
 
 /** 可选比例的步长。 */
 export const COMPACT_PERCENT_STEP = 5
@@ -46,9 +48,23 @@ export const COMPACT_TRIGGER_FLOOR = 150_000
  * 各档下限是这些窗口不低于最低触发线的最小 5 的倍数。其他窗口按所在档取值，同样受最低触发线约束。
  */
 export const COMPACT_TIERS: readonly CompactTier[] = [
-  { key: 'large', label: '1M', minWindow: 800_000, min: 30, max: COMPACT_PERCENT_DEFAULT },
-  { key: 'medium', label: '500K', minWindow: 300_000, min: 30, max: COMPACT_PERCENT_DEFAULT },
-  { key: 'small', label: '256K', minWindow: 0, min: 60, max: COMPACT_PERCENT_DEFAULT },
+  { key: 'large', label: '1M', minWindow: 800_000, min: 30, max: COMPACT_PERCENT_MAX, default: 40 },
+  {
+    key: 'medium',
+    label: '500K',
+    minWindow: 300_000,
+    min: 30,
+    max: COMPACT_PERCENT_MAX,
+    default: COMPACT_PERCENT_MAX,
+  },
+  {
+    key: 'small',
+    label: '256K',
+    minWindow: 0,
+    min: 60,
+    max: COMPACT_PERCENT_MAX,
+    default: COMPACT_PERCENT_MAX,
+  },
 ]
 
 /** 窗口所在的档。最后一档的下限为 0，任何窗口都有所属的档。 */
@@ -64,7 +80,8 @@ export function compactPercentOf(
   contextWindow: number,
   setting: CompactPercentSetting | undefined,
 ): number {
-  return setting?.[compactTierOf(contextWindow).key] ?? COMPACT_PERCENT_DEFAULT
+  const tier = compactTierOf(contextWindow)
+  return setting?.[tier.key] ?? tier.default
 }
 
 /** 某一档的取值是否可选：整数、步长的倍数、在该档范围内。 */

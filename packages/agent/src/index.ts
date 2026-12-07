@@ -9,6 +9,7 @@
 // CompactionOutcome 没有被任何模块 import，但它出现在 runtime 公开签名的推断类型中：
 // 不导出会使该类型无法命名（TS2742）。这类隐式对外的类型同样是承诺。
 export {
+  advanceCondense,
   type CompactionAction,
   type CompactionInput,
   type CompactionOutcome,
@@ -31,6 +32,8 @@ export {
   batchCapped,
   batchRemaining,
   boundExecutedOutcome,
+  COMPACTION_PROJECTION_FLOOR_TOKENS,
+  COMPACTION_TARGET_TOKENS,
   chargeBatchBudget,
   chargeImage,
   chargeVideo,
@@ -77,6 +80,7 @@ export {
   assembleMessages,
   breakdownOf,
   type DeclaredText,
+  envelopeHashOf,
   envelopeResult,
   imagesOf,
   materialize,
@@ -108,7 +112,12 @@ export { isOutsideRelative, placePath } from './paths/place.ts'
 // run_command 的拒绝清单：runtime 的 Session 在放行之前调用它裁决
 export { decideCommand } from './policy.ts'
 // 端口：键与集合供 tools 定义端口、装配方（runtime、server、cli）提供实现
-export { DelegatePort, type SubagentSummary } from './ports/delegate.ts'
+export {
+  DelegatePort,
+  type SubagentHandoff,
+  type SubagentHandoffFile,
+  type SubagentSummary,
+} from './ports/delegate.ts'
 export { definePort, type PortEntry, type PortKey, Ports, provide } from './ports/key.ts'
 export { TodoPort } from './ports/todos.ts'
 // 冻结前缀的静态审计：系统提示词由 runtime 构造，审计在 runtime 的测试中执行

@@ -155,8 +155,7 @@ async function systemPrompt(extraSystem?: string): Promise<{
     drive as unknown as {
       makeLoop(
         st: SessionState,
-        m: string,
-        adapter: unknown,
+        plan: { target: string; adapter: unknown },
       ): {
         deps: {
           systemPrompt: string
@@ -165,8 +164,9 @@ async function systemPrompt(extraSystem?: string): Promise<{
         }
       }
     }
-  ).makeLoop(state, 'deepseek-flash', {
-    spec: lookupModel('deepseek-flash', 'openai_chat_completions'),
+  ).makeLoop(state, {
+    target: 'deepseek-flash',
+    adapter: { spec: lookupModel('deepseek-flash', 'openai_chat_completions') },
   })
   const tools = state.registry.list()
   const builtin = buildSystemPrompt(

@@ -2894,10 +2894,11 @@ dependencies = [
 
 [[package]]
 name = "qywork"
-version = "0.4.2"
+version = "0.4.7"
 dependencies = [
  "anyhow",
  "dunce",
+ "gtk",
  "gtk-sys",
  "libc",
  "log",

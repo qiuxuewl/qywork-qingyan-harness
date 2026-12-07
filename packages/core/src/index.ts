@@ -149,7 +149,6 @@ export {
 } from './domain/channel-vendors.ts'
 // 自动压缩的触发比例：设置页的滑块范围、配置校验与运行侧的解析共用
 export {
-  COMPACT_PERCENT_DEFAULT,
   COMPACT_PERCENT_STEP,
   COMPACT_TIERS,
   COMPACT_TRIGGER_FLOOR,
@@ -161,6 +160,16 @@ export {
   compactTierOf,
   isCompactPercent,
 } from './domain/compaction/compact-percent.ts'
+// 闲时自动压缩的触发阈值：设置页的滑块范围、配置校验与运行侧的解析共用
+export {
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+  IDLE_COMPACTION_MIN_TOKENS_MAX,
+  IDLE_COMPACTION_MIN_TOKENS_MIN,
+  IDLE_COMPACTION_MIN_TOKENS_STEP,
+  idleCompactionMinTokensOf,
+  idleCompactionMinTokensProblems,
+  isIdleCompactionMinTokens,
+} from './domain/compaction/idle-compaction.ts'
 // id 与构造器：账本、事件、协议三处都按它们对齐类型
 export {
   type ConversationId,
@@ -311,6 +320,7 @@ export {
   PROVIDER_KINDS,
   type ProviderFailureCause,
   type ProviderKind,
+  type ProviderPrefixDiagnostic,
   type ProviderRequest,
   type ProviderRequestConfiguration,
   type ProviderRequestContentKind,
@@ -358,6 +368,9 @@ export {
   type UsageKind,
   type UsageLedgerRow,
   type UsageTotals,
+  type WirePrefixChangeKind,
+  type WirePrefixComparison,
+  type WirePrefixFingerprint,
   type Workspace,
 } from './domain/model.ts'
 // 逐项估算与分组值对齐：store 的信封明细与 runtime 的消息条目重建共用
@@ -414,10 +427,13 @@ export {
   canvasFilePaths,
   checkSquareSnapshot,
   checkSquareSnapshotBytes,
+  isSquareCoverFile,
   isSquareKind,
+  isSquareNamedKind,
   isSquarePath,
   type SnapshotCheck,
   type SnapshotFile,
+  SQUARE_COVER_KINDS,
   SQUARE_DEFINITION,
   SQUARE_GITHUB_KINDS,
   SQUARE_HEAD_BYTES,
@@ -431,16 +447,23 @@ export {
   type SquareFile,
   type SquareGithubKind,
   type SquareGithubRequest,
+  type SquareInstallEvent,
+  type SquareInstallStage,
   type SquareKind,
+  type SquareLocal,
   type SquareMeta,
   type SquareMetaByKind,
   type SquareMineItem,
+  type SquareNamedKind,
+  type SquarePublishEvent,
   type SquarePublishManifest,
   type SquarePublishSource,
+  type SquarePublishStage,
   type SquareSource,
   type SquareStatus,
   type SquareWorkFormat,
   squareIconProblem,
+  squareInstallName,
   squareMediaMime,
   squareTextProblem,
 } from './domain/square.ts'

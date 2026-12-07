@@ -21,7 +21,13 @@ import {
   provide,
   runDensity,
 } from '@qywork/agent'
-import { buildAdapter, type LlmAdapter, ProviderError, type ProviderProfile } from '@qywork/ai'
+import {
+  buildAdapter,
+  type LlmAdapter,
+  modelContextPolicy,
+  ProviderError,
+  type ProviderProfile,
+} from '@qywork/ai'
 import type {
   AgentEvent,
   Attachment,
@@ -40,11 +46,15 @@ import {
   compactPercentFor,
   configPath,
   contextPanel,
+  defaultEconomicCapFor,
+  idleCompactionMinTokensFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
   nextRequestMeasure,
+  panelEnvelopeFor,
   profileOf,
   RuntimeCompaction,
+  RuntimeSink,
   requestPersistence,
   resolveModel,
   Session,
@@ -85,6 +95,129 @@ import { builtinSkillPortOf, type CommandDeps, officePortsOf, squarePortOf } fro
 import { publishGitState } from './http-util.ts'
 import { makePluginPort } from './plugin-port.ts'
 import type { GoalArm } from './runs.ts'
+
+function topLevelPorts(
+  deps: Omit<CommandDeps, 'ws'>,
+  ws: Workspace,
+  conversationId: ConversationId,
+  runProvider: string | undefined,
+  officePorts: Awaited<ReturnType<typeof officePortsOf>>,
+): Ports {
+  // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
+  // 投递经由会话级路径，与用户发送消息使用同一个函数。
+  const deliverReceipt = (followUp: FollowUp): void => {
+    void submitMessage(conversationId, followUp, deps).catch((err) => {
+      deps.bus.publish(
+        {
+          type: 'run.error',
+          runId: '' as RunId,
+          code: 'internal_error',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        conversationId,
+      )
+    })
+  }
+  return new Ports([
+    // 任务派发通道只提供给顶层会话。成员会话（`team-run.ts`）不提供，因此成员会话中
+    // 不注册 `subagent` 工具：子 agent 再派发任务没有终止条件。
+    provide(
+      DelegatePort,
+      makeDelegate({
+        deps,
+        workspaceRoot: ws.rootPath,
+        conversationId,
+        deliver: deliverReceipt,
+      }),
+    ),
+    // 顶层会话的后台命令回执经 `submitMessage` 发起一轮；成员会话使用同一个任务表，回执在派发内执行（`team-run.ts`）。
+    ...(deps.commands
+      ? [
+          provide(
+            CommandPort,
+            commandPortOf(deps.commands, deps.runs, conversationId, deliverReceipt),
+          ),
+        ]
+      : []),
+    // 插件安装端口同样只提供给顶层会话：成员会话不应为整台机器安装插件。
+    provide(PluginPort, makePluginPort({ workspaceRoot: ws.rootPath })),
+    // 创作广场同样只提供给顶层会话：发布与下架以用户的账号进行，成员会话没有面向用户的入口。
+    ...squarePortOf(deps, ws.rootPath),
+    // 新开会话只提供给顶层会话：用户要求另开的会话由用户直接对话，成员会话没有面向用户的入口。
+    provide(
+      ConversationPort,
+      conversationPortOf(deps, conversationId, (to, text) =>
+        submitMessage(to, { id: crypto.randomUUID(), content: text, steer: false }, deps),
+      ),
+    ),
+    /*
+     * 浏览器控制**按当前宿主状态实时判定**，不缓存。
+     *
+     * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
+     * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
+     * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
+     */
+    ...(deps.browser?.available()
+      ? [
+          provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
+          provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
+        ]
+      : []),
+    /*
+     * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项
+     * 由协调器一次判定，缺少任一项时不提供端口，本轮不注册桌面工具。
+     *
+     * 端口按执行者分配，顶层会话与其派发的成员各持有一个：停止只撤销本会话的
+     * 排队请求，不会撤销其他会话正在执行的动作。
+     */
+    ...(deps.desktop?.available()
+      ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
+      : []),
+    // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
+    ...officePorts,
+    // 内置技能只在本轮经云端接口发送时提供。
+    ...builtinSkillPortOf(deps, runProvider),
+    // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
+    ...(deps.canvas
+      ? [
+          provide(
+            CanvasPort,
+            canvasPort(
+              deps.canvas,
+              { id: ws.id, root: ws.rootPath },
+              deps.browser?.available()
+                ? artRenderOf(deps.browser, conversationId, ws.id, ws.rootPath)
+                : undefined,
+            ),
+          ),
+        ]
+      : []),
+    // 皮肤库与宠物库只交给顶层会话：切换由界面在当前会话执行，成员会话（`team-run.ts`）不提供。
+    provide(PersonalizationPort, personalizationPort(deps.bus)),
+    provide(PetPort, petPort(deps.bus)),
+  ])
+}
+
+/** 仅装配用于估算的工具定义，不执行工具，也不保留本次分配的控制端口。 */
+export async function topLevelPanelEnvelope(
+  deps: Omit<CommandDeps, 'ws'>,
+  ws: Workspace,
+  conversationId: ConversationId,
+  options: Parameters<typeof panelEnvelopeFor>[0],
+) {
+  const ports = topLevelPorts(
+    deps,
+    ws,
+    conversationId,
+    options.providerName,
+    await officePortsOf(deps),
+  )
+  try {
+    return panelEnvelopeFor({ ...options, ports, workspaceRoot: ws.rootPath })
+  } finally {
+    await Promise.all([ports.get(BrowserPort)?.release(), ports.get(DesktopPort)?.release()])
+  }
+}
 
 /**
  * 本轮的发起方。
@@ -290,107 +423,13 @@ export async function startRun(
           log.warn('cloud', `同步云端价格失败，沿用已保存的价格：${String(err)}`)
         })
       }
-      const officePorts = await officePortsOf(deps)
-
-      // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
-      // 投递经由会话级路径，与用户发送消息使用同一个函数。
-      const deliverReceipt = (followUp: FollowUp): void => {
-        void submitMessage(conversationId, followUp, deps).catch((err) => {
-          deps.bus.publish(
-            {
-              type: 'run.error',
-              runId: '' as RunId,
-              code: 'internal_error',
-              message: err instanceof Error ? err.message : String(err),
-            },
-            conversationId,
-          )
-        })
-      }
       session = new Session({
         store: deps.store,
         config: deps.config,
         content: deps.content,
         workspaceRoot: ws.rootPath,
         signal: controller.signal,
-        ports: new Ports([
-          // 任务派发通道只提供给顶层会话。成员会话（`team-run.ts`）不提供，因此成员会话中
-          // 不注册 `subagent` 工具：子 agent 再派发任务没有终止条件。
-          provide(
-            DelegatePort,
-            makeDelegate({
-              deps,
-              workspaceRoot: ws.rootPath,
-              conversationId,
-              deliver: deliverReceipt,
-            }),
-          ),
-          // 顶层会话的后台命令回执经 `submitMessage` 发起一轮；成员会话使用同一个任务表，回执在派发内执行（`team-run.ts`）。
-          ...(deps.commands
-            ? [
-                provide(
-                  CommandPort,
-                  commandPortOf(deps.commands, deps.runs, conversationId, deliverReceipt),
-                ),
-              ]
-            : []),
-          // 插件安装端口同样只提供给顶层会话：成员会话不应为整台机器安装插件。
-          provide(PluginPort, makePluginPort({ workspaceRoot: ws.rootPath })),
-          // 创作广场同样只提供给顶层会话：发布与下架以用户的账号进行，成员会话没有面向用户的入口。
-          ...squarePortOf(deps, ws.rootPath),
-          // 新开会话只提供给顶层会话：用户要求另开的会话由用户直接对话，成员会话没有面向用户的入口。
-          provide(
-            ConversationPort,
-            conversationPortOf(deps, conversationId, (to, text) =>
-              submitMessage(to, { id: crypto.randomUUID(), content: text, steer: false }, deps),
-            ),
-          ),
-          /*
-           * 浏览器控制**按当前宿主状态实时判定**，不缓存。
-           *
-           * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
-           * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
-           * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
-           */
-          ...(deps.browser?.available()
-            ? [
-                provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
-                provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
-              ]
-            : []),
-          /*
-           * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项
-           * 由协调器一次判定，缺少任一项时不提供端口，本轮不注册桌面工具。
-           *
-           * 端口按执行者分配，顶层会话与其派发的成员各持有一个：停止只撤销本会话的
-           * 排队请求，不会撤销其他会话正在执行的动作。
-           */
-          ...(deps.desktop?.available()
-            ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
-            : []),
-          // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
-          ...officePorts,
-          // 内置技能只在本轮经云端接口发送时提供。
-          ...builtinSkillPortOf(deps, runProvider),
-          // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
-          ...(deps.canvas
-            ? [
-                provide(
-                  CanvasPort,
-                  canvasPort(
-                    deps.canvas,
-                    { id: ws.id, root: ws.rootPath },
-                    deps.browser?.available()
-                      ? artRenderOf(deps.browser, conversationId, ws.id, ws.rootPath)
-                      : undefined,
-                  ),
-                ),
-              ]
-            : []),
-          // 皮肤库与宠物库只交给顶层会话：切换由界面在当前会话执行，成员会话（`team-run.ts`）不提供。
-          provide(PersonalizationPort, personalizationPort(deps.bus)),
-          provide(PetPort, petPort(deps.bus)),
-        ]),
+        ports: topLevelPorts(deps, ws, conversationId, runProvider, await officePortsOf(deps)),
         // 用户插入的消息在本会话的 step 边界注入；成员会话的队列由 `team-run.ts` 接入，只接收父会话派发的补充指令。
         followUps: (id) => deps.runs.takeSteered(id),
       })
@@ -891,15 +930,17 @@ function runErrorOf(err: unknown): { code: ErrorCode; message: string } {
  */
 export async function compactConversation(
   conversationId: ConversationId,
-  deps: CommandDeps,
+  deps: Omit<CommandDeps, 'ws'> & { ws?: CommandDeps['ws'] },
+  options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const controller = new AbortController()
   if (!deps.runs.reserve(conversationId, controller)) {
     return { ok: false, message: '该会话正在执行，请先中断再压缩' }
   }
+  const recordTrigger = options?.trigger ?? 'manual'
   let stopReason: StopReason | null = null
   try {
-    stopReason = await compactReserved(conversationId, deps, controller.signal)
+    stopReason = await compactReserved(conversationId, deps, controller.signal, recordTrigger)
   } finally {
     deps.runs.release(conversationId)
     deps.runs.resetSteer(conversationId)
@@ -929,8 +970,9 @@ export async function compactConversation(
  */
 async function compactReserved(
   conversationId: ConversationId,
-  deps: CommandDeps,
+  deps: Omit<CommandDeps, 'ws'>,
   signal: AbortSignal,
+  recordTrigger: 'manual' | 'automatic',
 ): Promise<StopReason | null> {
   const emit = (ev: AgentEvent) => deps.bus.publish(ev, conversationId)
   const conversation = getConversation(deps.store, conversationId)
@@ -955,12 +997,16 @@ async function compactReserved(
   let adapter: LlmAdapter
   let providerName: string
   let compactPercent: number
+  let idleMinTokens: number | undefined
   try {
     adapter = buildAdapter(summaryProfile(deps, conversationId))
     if (!conversation.provider) throw new Error('该会话未记录所属接口，请重新选择模型后继续')
     providerName = conversation.provider
     // 按当前设置解析：手动压缩在两轮之间执行，与下一轮使用同一比例。
     compactPercent = compactPercentFor(deps.config, adapter.spec)
+    if (recordTrigger !== 'manual') {
+      idleMinTokens = idleCompactionMinTokensFor(deps.config, adapter.spec.provider)
+    }
   } catch (err) {
     emit({ type: 'run.error', runId: '' as RunId, ...runErrorOf(err) })
     return null
@@ -989,18 +1035,38 @@ async function compactReserved(
       stage,
       manifestRevision: 0,
       compactedMessages: 0,
-      trigger: 'manual',
+      trigger: recordTrigger,
     })
     emit({ type: 'compaction', runId, stepSeq, phase: 'started', stage })
   }
 
   try {
     onProgress('preparing')
+    const spec = adapter.spec
+    const economicSoftCapTokens = defaultEconomicCapFor(deps.config, spec)
+    const route = {
+      ...spec,
+      providerName,
+      providerKind: adapter.kind,
+      economicSoftCapTokens,
+    }
+    const prepareEnvelope = () =>
+      panelEnvelopeFor({
+        config: deps.config,
+        spec,
+        kind: adapter.kind,
+        providerName,
+        member: conversation.parentConversationId !== null,
+      })
     const compaction = new RuntimeCompaction({
       store: deps.store,
       conversationId,
       workspaceRoot: ws.rootPath,
       messageIdUpperBound: null,
+      preserveAssistantReasoning: spec.chatReasoningProtocol !== 'standard',
+      pruneOldTurnReasoning: modelContextPolicy(spec).reasoning.prunableOnRebuild,
+      route: { providerName, providerKind: adapter.kind },
+      summarySink: new RuntimeSink(deps.store, deps.content, runId),
       summarize: makeSummarizer({
         profile: () => summaryProfile(deps, conversationId),
         effort: () =>
@@ -1011,11 +1077,15 @@ async function compactReserved(
     })
     // 占用与窗口从会话实时计算：维护操作没有主请求回执，没有实时计量。
     // 面板与触发判定使用同一计量口径（`contextPanel` 的锚点口径），不另建一份账。
-    const spec = adapter.spec
     usageProvider = adapter.kind
     run.usage.currency = spec.pricing.currency ?? 'USD'
-    const route = { ...spec, providerName, providerKind: adapter.kind }
-    const panel = contextPanel(deps.store, conversationId, route, compactPercent)
+    const panel = await contextPanel(
+      deps.store,
+      conversationId,
+      route,
+      compactPercent,
+      prepareEnvelope,
+    )
     const measure = await nextRequestMeasure(
       deps.store,
       ws.rootPath,
@@ -1033,7 +1103,7 @@ async function compactReserved(
         run.usage,
         providerName,
       ),
-      trigger: 'manual',
+      trigger: recordTrigger === 'manual' ? 'manual' : 'idle',
       model: spec.id,
       // 手动压缩发生在两轮之间，模型已对最后一批结果作出响应。
       latestUnitSeen: true,
@@ -1043,6 +1113,8 @@ async function compactReserved(
       measure,
       contextWindow: spec.contextWindow,
       compactPercent,
+      ...(idleMinTokens !== undefined ? { idleMinTokens } : {}),
+      economicSoftCapTokens,
       // 与对话循环的压缩相同使用本轮密度：附件中不原生发送的视频不计入。
       density: runDensity(adapter),
       signal,
@@ -1059,7 +1131,7 @@ async function compactReserved(
       // 与下方广播的事件取同一原因码：刷新后从记录重建的条目与实时条目一致。
       ...(outcome.status === 'aborted' ? { reasonCode: 'aborted' } : {}),
       ...('message' in outcome && outcome.message ? { message: clean(outcome.message) } : {}),
-      trigger: 'manual',
+      trigger: recordTrigger,
       occupancy: panel.total,
       estimatedOccupancy: panel.measured,
       contextWindow: spec.contextWindow,
@@ -1094,7 +1166,14 @@ async function compactReserved(
       })
       // 手动压缩后没有下一次 request_prepared 事件，必须从刚落库的同一份 manifest
       // 重算并广播；否则模型下一轮已收到压缩投影，面板仍显示压缩前的数值。
-      const updated = contextPanel(deps.store, conversationId, route, compactPercent)
+      const updated = await contextPanel(
+        deps.store,
+        conversationId,
+        route,
+        compactPercent,
+        prepareEnvelope,
+        { calibrateSwitchedEstimate: true },
+      )
       emit({
         type: 'context',
         runId,
@@ -1127,7 +1206,7 @@ async function compactReserved(
       phase: 'failed',
       manifestRevision: 0,
       compactedMessages: 0,
-      trigger: 'manual',
+      trigger: recordTrigger,
       reasonCode,
       message,
     })
@@ -1172,7 +1251,10 @@ async function compactReserved(
  * 手动压缩使用会话绑定的接口与模型，同名模型不能借用全局默认接口。
  * 画像与轮次同一个函数（`profileOf`）：两条入口的请求使用同一组字段，已下架的模型同样拒绝。
  */
-function summaryProfile(deps: CommandDeps, conversationId: ConversationId): ProviderProfile {
+function summaryProfile(
+  deps: Pick<CommandDeps, 'store' | 'config'>,
+  conversationId: ConversationId,
+): ProviderProfile {
   const conversation = getConversation(deps.store, conversationId)
   if (!conversation?.provider) throw new Error(NO_MODEL_MESSAGE)
   return profileOf(deps.config, { provider: conversation.provider, model: conversation.model })

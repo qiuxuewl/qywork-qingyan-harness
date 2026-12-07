@@ -18,6 +18,7 @@ import {
   type CloudModelSpec,
   CURRENCIES,
   EFFORT_ORDER,
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   isCloudMediaKind,
   MEDIA_OUTPUTS,
   type MediaOperation,
@@ -212,6 +213,8 @@ export function sampleConfig(): QyConfig {
     sandboxNetwork: 'deny',
     envAllowList: ['GITHUB_TOKEN'],
     compactPercent: { large: 50, medium: 60, small: 70 },
+    idleCompaction: false,
+    idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   } satisfies Required<QyConfig>
   return config
 }
@@ -250,6 +253,8 @@ export function meaningOf(cfg: QyConfig) {
     sandboxNetwork: cfg.sandboxNetwork,
     envAllowList: cfg.envAllowList,
     compactPercent: cfg.compactPercent,
+    idleCompaction: cfg.idleCompaction,
+    idleCompactionMinTokens: cfg.idleCompactionMinTokens,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}
   for (const [provider, p] of Object.entries(cfg.providers)) {

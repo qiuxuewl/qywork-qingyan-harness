@@ -1,9 +1,23 @@
 import { SQUARE_KIND_LABEL, SQUARE_KINDS, type SquareKind } from '@qywork/core'
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { holdOverlay } from '../../lib/store/index.ts'
-import { setSquareOpen } from '../../lib/store/square.ts'
+import {
+  dismissSquarePublish,
+  enterSquareDialog,
+  mineRevision,
+  mineSummary,
+  mySquareItems,
+  pendingSquareView,
+  publishTask,
+  reopenSquarePublish,
+  setMineSummary,
+  setPendingSquareView,
+  setSquareOpen,
+} from '../../lib/store/square.ts'
 import { HoldSwitch } from '../HoldSwitch.tsx'
-import { IconChevron, IconSearch, IconUpload, IconX } from '../Icons.tsx'
+import { IconCheck, IconChevron, IconSearch, IconSpinner, IconUpload, IconX } from '../Icons.tsx'
+import { ProgressBar } from './ActionControls.tsx'
+import { forgetFinishedActions } from './actions.ts'
 import { KIND_VIEW } from './kinds.tsx'
 import { MineList } from './MineList.tsx'
 import { PublishDialog } from './PublishDialog.tsx'
@@ -25,25 +39,27 @@ type Body =
 interface Publishing {
   kind: SquareKind
   itemId?: string
+  initialTitle?: string
 }
 
 /** 搜索框停止输入超过此时长后才读取：每次读取都经云端。 */
 const SEARCH_DELAY_MS = 250
 
 /**
- * 创作广场弹窗：左栏为类型与发布记录，右栏为标题行与内容，版面与设置弹窗相同。尺寸固定（B9），内容在右栏内滚动。
- * 「发布」发布当前类型，在另一个窗口中进行（`PublishDialog`），打开在本弹窗之上。
+ * 创作广场弹窗：左栏为类型与底部的发布记录（转入后台的发布任务显示在其上方），右栏为标题行与内容。
+ * 尺寸固定（B9），标题行高度固定，内容在右栏内滚动。
  *
- * 切换类型、搜索、打开详情时，新内容读取完成前保留上一项（`HoldSwitch`）。各项的读取不得使外层的 Suspense 挂起：
- * 外层是 `App.tsx` 中包裹本弹窗的边界，挂起时整个弹窗被移出文档再重新挂载。
+ * 每个功能在界面上只有一个入口：发布只在标题行右侧；关闭只有右上角的叉；
+ * 条目名称只在详情的信息区。安装进度与结果显示在发起操作的行或详情中，不在左栏重复。
  */
 export default function SquareDialog() {
   holdOverlay(() => true)
+  onCleanup(enterSquareDialog())
+  forgetFinishedActions()
   const [kind, setKind] = createSignal<SquareKind>('work')
   const [query, setQuery] = createSignal('')
   const [view, setView] = createSignal<View>({ type: 'list' })
   const [publishing, setPublishing] = createSignal<Publishing | null>(null)
-  const [published, setPublished] = createSignal(0)
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(searchTimer))
@@ -54,6 +70,34 @@ export default function SquareDialog() {
     const b: Body = v.type === 'list' ? { type: 'list', kind: kind(), query: query().trim() } : v
     return JSON.stringify(b)
   }
+
+  // 响应从全局通知点击「查看发布记录」带来的视图切换。
+  createEffect(() => {
+    if (pendingSquareView() === 'mine') {
+      setPendingSquareView(null)
+      setView({ type: 'mine' })
+    }
+  })
+
+  // 已转入后台且已提交的发布，在打开发布记录后即已看到结果，左栏不再保留。
+  createEffect(() => {
+    if (view().type === 'mine' && publishTask()?.phase === 'done' && !publishing()) {
+      dismissSquarePublish()
+    }
+  })
+
+  // 仅当发布记录摘要尚未拉取过时，打开弹窗静默刷新一次以显示驳回红标。
+  onMount(() => {
+    if (mineSummary() !== null) return
+    void mySquareItems()
+      .then((list) => {
+        setMineSummary({
+          pending: list.filter((i) => i.status === 'pending').length,
+          rejected: list.filter((i) => i.status === 'rejected').length,
+        })
+      })
+      .catch(() => {})
+  })
 
   createEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -66,6 +110,42 @@ export default function SquareDialog() {
     window.addEventListener('keydown', onKey)
     onCleanup(() => window.removeEventListener('keydown', onKey))
   })
+
+  /** 转入后台的发布任务：发布窗口关闭期间显示在左栏，含进行中、已提交与失败。 */
+  const bgPublish = () => {
+    const t = publishTask()
+    return t?.minimized && !publishing() ? t : null
+  }
+  const bgPublishPct = () => {
+    const t = bgPublish()
+    if (!t || t.stage === 'prepare' || t.total <= 0) return null
+    if (t.stage === 'finalize') return 100
+    return Math.min(100, Math.round((t.loaded / t.total) * 100))
+  }
+  /** 已提交时进入发布记录，进行中与失败时回到发布窗口（失败时窗口保留表单，可直接重试）。 */
+  const openBgPublish = () => {
+    const t = bgPublish()
+    if (!t) return
+    if (t.phase === 'done') {
+      setView({ type: 'mine' })
+      return
+    }
+    reopenSquarePublish()
+    setPublishing({
+      kind: t.kind,
+      ...(t.itemId ? { itemId: t.itemId } : {}),
+      initialTitle: t.title,
+    })
+  }
+
+  const openPublish = () => {
+    if (bgPublish()?.phase === 'running') {
+      openBgPublish()
+      return
+    }
+    dismissSquarePublish()
+    setPublishing({ kind: kind() })
+  }
 
   return (
     <>
@@ -96,19 +176,73 @@ export default function SquareDialog() {
                 }}
               </For>
             </ul>
-            <ul class="nav-list nav-group-split">
-              <li>
-                <button
-                  class="nav-item"
-                  classList={{ active: view().type === 'mine' }}
-                  type="button"
-                  onClick={() => setView({ type: 'mine' })}
-                >
-                  <IconUpload size={15} />
-                  发布记录
-                </button>
-              </li>
-            </ul>
+
+            <div class="square-nav-footer">
+              <Show when={bgPublish()}>
+                {(t) => (
+                  <button
+                    type="button"
+                    class={`square-nav-task ${t().phase}`}
+                    onClick={openBgPublish}
+                    aria-label={`发布任务：${t().title}`}
+                  >
+                    <span class="square-nav-task-top">
+                      <Show when={t().phase === 'running'}>
+                        <IconSpinner size={12} />
+                      </Show>
+                      <Show when={t().phase === 'done'}>
+                        <IconCheck size={12} stroke={2} />
+                      </Show>
+                      <Show when={t().phase === 'error'}>
+                        <IconX size={12} stroke={2} />
+                      </Show>
+                      <span class="square-nav-task-title">{t().title}</span>
+                      <Show when={t().phase === 'running' && bgPublishPct() !== null}>
+                        <span class="square-nav-task-pct">{bgPublishPct()}%</span>
+                      </Show>
+                    </span>
+                    <Show
+                      when={t().phase === 'running'}
+                      fallback={
+                        <span class="square-nav-task-note">
+                          {t().phase === 'done' ? '已提交审核' : '发布失败，点击查看'}
+                        </span>
+                      }
+                    >
+                      <ProgressBar percent={bgPublishPct()} />
+                    </Show>
+                  </button>
+                )}
+              </Show>
+
+              <ul class="nav-list">
+                <li>
+                  <button
+                    class="nav-item"
+                    classList={{ active: view().type === 'mine' }}
+                    type="button"
+                    onClick={() => setView({ type: 'mine' })}
+                  >
+                    <IconUpload size={15} />
+                    <span>发布记录</span>
+                    <Show when={(mineSummary()?.rejected ?? 0) > 0}>
+                      <span class="square-nav-badge danger" data-tip="有已驳回的条目">
+                        {mineSummary()!.rejected}
+                      </span>
+                    </Show>
+                    <Show
+                      when={
+                        (mineSummary()?.rejected ?? 0) === 0 && (mineSummary()?.pending ?? 0) > 0
+                      }
+                    >
+                      <span class="square-nav-badge" data-tip="待审核">
+                        {mineSummary()!.pending}
+                      </span>
+                    </Show>
+                  </button>
+                </li>
+              </ul>
+            </div>
           </nav>
 
           <div class="square-pane">
@@ -116,19 +250,24 @@ export default function SquareDialog() {
               <IconX size={15} />
             </button>
             <header class="square-head">
-              <Show when={view().type === 'item'}>
+              <Show
+                when={view().type === 'item'}
+                fallback={
+                  <h2 class="page-title">
+                    {view().type === 'mine' ? '发布记录' : SQUARE_KIND_LABEL[kind()]}
+                  </h2>
+                }
+              >
                 <button
-                  class="icon-btn square-back"
+                  class="square-crumb-back"
                   type="button"
-                  aria-label="返回"
                   onClick={() => setView({ type: 'list' })}
                 >
-                  <IconChevron dir="left" size={16} stroke={1.8} />
+                  <IconChevron dir="left" size={15} stroke={1.8} />
+                  <span>{SQUARE_KIND_LABEL[kind()]}</span>
                 </button>
               </Show>
-              <h2 class="page-title">
-                {view().type === 'mine' ? '发布记录' : SQUARE_KIND_LABEL[kind()]}
-              </h2>
+
               <div class="square-head-actions">
                 <Show when={view().type === 'list'}>
                   <label class="square-search">
@@ -147,12 +286,11 @@ export default function SquareDialog() {
                     />
                   </label>
                 </Show>
-                {/* 发布当前类型，只在列表中显示：详情页的操作是安装，发布记录的各条记录另有「发布新版本」。 */}
-                <Show when={view().type === 'list'}>
+                <Show when={view().type !== 'item'}>
                   <button
                     class="btn-primary square-publish-button"
                     type="button"
-                    onClick={() => setPublishing({ kind: kind() })}
+                    onClick={openPublish}
                   >
                     发布
                   </button>
@@ -176,8 +314,10 @@ export default function SquareDialog() {
                     if (b.type === 'item') return <SquareItem id={b.id} />
                     return (
                       <MineList
-                        revision={published()}
-                        onRevise={(itemId, k) => setPublishing({ kind: k, itemId })}
+                        revision={mineRevision()}
+                        onRevise={(itemId, k, title) =>
+                          setPublishing({ kind: k, itemId, initialTitle: title })
+                        }
                       />
                     )
                   }}
@@ -192,10 +332,10 @@ export default function SquareDialog() {
           <PublishDialog
             kind={p.kind}
             {...(p.itemId ? { itemId: p.itemId } : {})}
+            {...(p.initialTitle ? { initialTitle: p.initialTitle } : {})}
             onClose={() => setPublishing(null)}
             onDone={() => {
               setPublishing(null)
-              setPublished((n) => n + 1)
               setView({ type: 'mine' })
             }}
           />

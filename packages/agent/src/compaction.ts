@@ -40,9 +40,12 @@ import type {
   CompactionManifest,
   CompactionSummaryBlock,
   FileReadProgress,
+  Message,
   ToolCategory,
 } from '@qywork/core'
 import { FILE_TARGET_CATEGORIES } from '@qywork/core'
+import { fitSummaryDraft } from './bounded-summary.ts'
+import type { SinkPort } from './registry.ts'
 
 /**
  * 摘录长度上限：segment、事实条目、被折叠的调用参数共用该长度。
@@ -68,6 +71,18 @@ const FACTS_BUDGET_SHARE = 0.5
  * 压缩次数不减少，多出的合并请求与合并处之后的缓存失效随之增加。
  */
 const KEPT_SUMMARIES_SHARE = 0.5
+
+/**
+ * 旧摘要与新增记录单次合并的输入上限（token）。
+ * 避免在大窗口模型上把过长的旧摘要与新增记录一次性混入单次改写，导致遗漏或地址丢失。
+ */
+const MAX_SINGLE_SHOT_INPUT_TOKENS = 60_000
+
+/** 单次合并所需的最小可用输出空间（token），低于该值时退回分段路径。 */
+const MIN_SINGLE_SHOT_SUMMARY_TOKENS = 400
+
+/** 单次合并中，去重原文地址占有效输出预算的比例上限；超过时退回分段合并以免挤占叙事空间。 */
+const MAX_SINGLE_SHOT_ADDRESS_SHARE = 0.5
 
 /**
  * 可折单元的戳记。
@@ -123,6 +138,7 @@ export function compactionRecordOf(m: CompactionManifest): {
   occupancyAfter?: number
   summaryCut: CompactionCut | null
   condenseCut: CompactionCut | null
+  recentDialogueKeys?: string[]
 } {
   return {
     manifestRevision: m.revision,
@@ -130,6 +146,7 @@ export function compactionRecordOf(m: CompactionManifest): {
     ...(m.contextAfter ? { occupancyAfter: m.contextAfter.total } : {}),
     summaryCut: summaryCutOf(m),
     condenseCut: condenseCutOf(m),
+    ...(m.recentDialogueKeys?.length ? { recentDialogueKeys: m.recentDialogueKeys } : {}),
   }
 }
 
@@ -146,7 +163,15 @@ export function compactionRecordOf(m: CompactionManifest): {
  * 产物必须是纯函数结果、逐字稳定：每次构造请求都会执行投影，混入时间戳或随机量会使
  * 缓存断点之前的字节每次变化，前缀缓存始终无法命中。
  */
-export function condenseMessage(m: WireMessage): WireMessage {
+export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMessage {
+  if (
+    pruneReasoning === true &&
+    m.role === 'assistant' &&
+    (m.responseReasoning || m.reasoningContent !== undefined)
+  ) {
+    const { responseReasoning: _native, reasoningContent: _text, ...rest } = m
+    m = rest
+  }
   if (m.role === 'tool') {
     const content = condenseToolResult(m.content, m._record)
     return content === m.content ? m : { ...m, content }
@@ -211,7 +236,14 @@ function condenseToolResult(
     tool: env.tool,
     status: env.status,
     executed: env.executed,
-    summary: env.summary,
+    summary:
+      record &&
+      env.status === 'success' &&
+      env.tool === 'read_canvas' &&
+      typeof env.summary === 'string' &&
+      env.summary.length > EXCERPT
+        ? env.summary.split('\n', 1)[0]
+        : env.summary,
     ...(env.resources ? { resources: env.resources } : {}),
     ...(env.images_omitted ? { images_omitted: IMAGES_OMITTED } : {}),
     // 已收纳的内容再次收纳必须逐字相同：每次构造请求都执行投影，产物一旦变化，缓存全部失效。
@@ -238,33 +270,66 @@ function parseEnvelope(content: string): Record<string, unknown> | null {
 }
 
 function foldCallArguments(call: WireToolCall): WireToolCall {
-  const folded = foldValue(call.arguments)
+  const folded = foldValue(call.arguments, '', 1024)
   return folded === call.arguments
     ? call
     : { ...call, arguments: folded as Record<string, unknown> }
 }
 
-/**
- * 把任意深度的长字符串折叠为摘录与标记，对象与数组的结构原样保留。没有可折叠内容时返回原引用。
- *
- * 不要只折叠顶层：批量写入类工具把正文放在 `files[].content` 等嵌套位置，只折叠顶层时
- * 这些参数永远无法收纳。
- */
-function foldValue(value: unknown): unknown {
+/** 路径是取回地址，不占正文摘录预算；批量参数即使折叠成计数，也要保留所有路径。 */
+const pathField =
+  /(?:path|paths|directory|directories|cwd|root|files|reference_images|reference_videos|reference_audios)$/i
+
+function arrayFacts(value: unknown[], key: string) {
+  const paths = new Set<string>()
+  const ops = new Set<string>()
+  const visit = (v: unknown, k: string) => {
+    if (typeof v === 'string') {
+      if (pathField.test(k)) paths.add(v)
+      if (k === 'op') ops.add(v)
+    } else if (Array.isArray(v)) {
+      for (const item of v) visit(item, k)
+    } else if (v && typeof v === 'object') {
+      for (const [field, item] of Object.entries(v)) visit(item, field)
+    }
+  }
+  visit(value, key)
+  return {
+    foldedItems: value.length,
+    ...(paths.size ? { paths: [...paths] } : {}),
+    ...(ops.size ? { ops: [...ops] } : {}),
+  }
+}
+
+function foldValue(value: unknown, key: string, budget: number): unknown {
   if (typeof value === 'string') {
-    return value.length > EXCERPT
-      ? `${value.slice(0, EXCERPT)}…[已折叠 ${value.length - EXCERPT} 字符]`
-      : value
+    if (pathField.test(key)) return value
+    if (key === 'ops_json' && value.length > budget) {
+      try {
+        const ops: unknown = JSON.parse(value)
+        if (Array.isArray(ops)) return JSON.stringify(arrayFacts(ops, key))
+        if (ops && typeof ops === 'object' && 'foldedItems' in ops) return value
+      } catch {
+        /* 非 JSON 的原文仍可按步骤地址取回。 */
+      }
+    }
+    const size = Math.min(EXCERPT, Math.max(24, budget))
+    return value.length <= size
+      ? value
+      : `${value.slice(0, size - 24)}…[已折叠 ${value.length} 字符]`
   }
   if (Array.isArray(value)) {
-    const items = value.map(foldValue)
+    if (value.every((item) => typeof item === 'string') && pathField.test(key)) return value
+    if (value.length > Math.max(4, Math.floor(budget / 16))) return arrayFacts(value, key)
+    const items = value.map((item) => foldValue(item, key, Math.floor(budget / value.length)))
     return items.some((item, i) => item !== value[i]) ? items : value
   }
   if (value && typeof value === 'object') {
-    const entries = Object.entries(value).map(([k, v]) => [k, foldValue(v)] as const)
-    return entries.some(([k, v]) => v !== (value as Record<string, unknown>)[k])
-      ? Object.fromEntries(entries)
-      : value
+    const entries = Object.entries(value)
+    const folded = entries.map(
+      ([k, v]) => [k, foldValue(v, k, Math.floor(budget / entries.length))] as const,
+    )
+    return folded.some(([, v], i) => v !== entries[i]![1]) ? Object.fromEntries(folded) : value
   }
   return value
 }
@@ -278,10 +343,21 @@ function foldValue(value: unknown): unknown {
  */
 function looksLikeConstraint(text: string): boolean {
   return (
-    /不要|不能|不得|不用|禁止|必须|务必|一定要|只能|只准|别|避免|千万/.test(text) ||
-    /记住|注意|保持|优先|默认|统一|约定|定为|设为|采用|改用|先不|暂不|等.{0,6}再/.test(text) ||
+    /不要|不能|不得|不用|禁止|必须|务必|一定要|只能|只准|只改|只做|别|避免|千万/.test(text) ||
+    /记住|注意|保持|优先|默认|统一|约定|定为|设为|采用|改用|改为|改成|换成|改回|取消|解除|放开|允许|批准|不再|先不|暂不|等.{0,6}再|通过后|完成后|之后再/.test(
+      text,
+    ) ||
     /\d+\s*(分钟|小时|天|周|秒|毫秒|次|条|个|行|MB|KB|GB|%|万|千)/.test(text)
   )
+}
+
+/** 后台命令结束回执中的任务编号。 */
+const TASK_RECEIPT_SETTLED = /\[后台任务回执\]\s*任务\s+([^\s：:，,]+)\s+已结束/g
+
+/** 从活动任务条目中提取任务编号（首个空白或左括号之前的部分）。 */
+function taskIdOfEntry(entry: string): string {
+  const match = /^[^\s（(]+/.exec(entry.trim())
+  return match ? match[0] : entry.trim()
 }
 
 /** target 视为文件路径的动作类别。`run` / `call` / `query` 的 target 是命令串与查询串，不进入文件清单。 */
@@ -294,6 +370,8 @@ const FILE_ACTION_KINDS: ReadonlySet<ActionKind> = new Set<ActionKind>([
 
 export interface CompactionAction {
   stepId: string
+  /** 发生时本次折叠区已收录的对话条数，仅用于交接时还原交错顺序，不落库。 */
+  afterMessages?: number
   tool: string
   status: string
   /** 动作类别。与 `category` 共同决定 target 是否计入「涉及的文件」。 */
@@ -304,9 +382,11 @@ export interface CompactionAction {
   summary: string
   errorCode?: string | null
   /** 本次调用落盘的正文 id。压缩后依靠它从内容库读取原文。 */
-  resourceId?: string | null
+  resourceIds?: readonly string[]
   /** 按行读取时本次读取的行段与文件总行数；其余调用为 null 或缺省。 */
   lines?: { from: number; to: number; total: number } | null
+  /** 后台任务状态：`active` 表示仍在运行，`settled` 表示已结束或已停止。 */
+  task?: { id: string; state: 'active' | 'settled'; label?: string } | null
 }
 
 export interface CompactionInput {
@@ -321,14 +401,17 @@ export interface CompactionInput {
     id: string
     role: 'user' | 'assistant'
     content: string
+    origin?: NonNullable<Message['origin']>
     hasAttachments?: boolean
   }[]
   /** 同一区间内的工具动作事实。 */
   actions: CompactionAction[]
   /** 上一份 manifest。它的摘要块原样保留，本次的新块追加在其后。 */
   previous: CompactionManifest | null
-  /** 本次的折叠线。收纳线必定推进到此处；摘要线只在摘要段成功时推进到此处。 */
+  /** 摘要成功时覆盖到的最后一个单元。 */
   fold: CompactionCut
+  /** 已读工具正文收纳到的位置；与摘要线一起选定时可省略。摘要失败也能单独推进此线。 */
+  condenseThrough?: CompactionCut
   /** 仅收纳段即可使占用回到软阈值以下：不调用模型，只前移收纳线。 */
   condenseOnly: boolean
   /**
@@ -341,7 +424,11 @@ export interface CompactionInput {
    * 固定部分先行扣除，其次是事实清单与保留的旧块，新块使用剩余部分。
    */
   projectionBudget: number
-  /** 摘要输出长度的常态观测值（token，p95）。无观测时为 null，此时预算等于 headroom。 */
+  /** 超长摘要全文写入本轮的正文库，当前投影只携带有界的节选与取回地址。 */
+  summarySink?: Pick<SinkPort, 'land'>
+  /** 当前模型窗口，用于判断能否将本就全部需要改写的旧摘要与新增记录一次交接。 */
+  contextWindow?: number
+  /** 摘要正文估算长度的常态观测值（token，p95），仅作提示词篇幅指引。无观测时为 null，此时按 headroom 指引。 */
   typicalSummaryTokens: number | null
   /** 被摘要替换的区段在收纳之后的占用（token），即「必须更小」检查的右侧。 */
   condensedRegionTokens: number
@@ -410,6 +497,7 @@ export interface SummaryTrace {
     errorCode: string | null,
     finishReason?: string,
     errorMessage?: string | null,
+    summaryTextTokens?: number | null,
   ): void
 }
 
@@ -441,27 +529,22 @@ export async function compact(
   summarize: Summarizer,
   signal?: AbortSignal,
 ): Promise<CompactionOutcome> {
-  const { previous, fold } = input
+  if (signal?.aborted) return { status: 'aborted' }
+  const { previous, fold, condenseThrough = fold } = input
   const condensed = condenseCutOf(previous)
-  const advancesCondense = cutKey(fold) > (condensed ? cutKey(condensed) : '')
+  const advancesCondense = cutKey(condenseThrough) > (condensed ? cutKey(condensed) : '')
 
   if (input.condenseOnly) {
     return {
       status: 'compacted',
       summarized: false,
-      manifest: advanceCondense(previous, previous?.summaries ?? [], fold),
+      manifest: advanceCondense(previous, previous?.summaries ?? [], condenseThrough),
     }
   }
 
   const { facts, room } = summarySpace(input)
 
-  // 旧块原样保留并占用摘要空间，不计为被释放的空间；超过上限时先合并最早的若干块。
   let kept = previous?.summaries ?? []
-  if (estimateText(summariesText(kept), input.density) > room * KEPT_SUMMARIES_SHARE) {
-    const merged = await mergeEarliest(kept, summarize, input.density, input.trace)
-    if (merged === null || signal?.aborted) return { status: 'aborted' }
-    kept = merged
-  }
 
   /**
    * 摘要段未完成时的终态：收纳线可前移时照常落库，无法前移时本次判定为失败。
@@ -474,20 +557,102 @@ export async function compact(
           summarized: false,
           reasonCode,
           message,
-          manifest: advanceCondense(previous, kept, fold),
+          manifest: advanceCondense(previous, kept, condenseThrough),
         }
       : { status: 'failed', reasonCode, message }
 
-  const headroom = headroomAfter(room, kept, fold, input.density)
-  const budget =
-    input.typicalSummaryTokens === null ? headroom : Math.min(headroom, input.typicalSummaryTokens)
-  if (budget <= 0) return summaryFailed('no_headroom', '折叠后仍没有容纳摘要的空间')
+  const keptLimit = Math.floor(room * KEPT_SUMMARIES_SHARE)
+  const segments = buildSegments(input.messages, input.actions, facts, previous?.facts)
+  const replaced =
+    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
+    input.condensedRegionTokens
+  const keptHeadroom = headroomAfter(room, kept, fold, input.density)
+  const overKeptLimit =
+    keptLimit > 0 && estimateText(summariesText(kept), input.density) > keptLimit
+  const mergeCount = overKeptLimit
+    ? selectMergeCount(kept, keptLimit, input.density)
+    : keptHeadroom <= 0
+      ? kept.length
+      : 0
+  // 只有当既有旧块本就全部需要改写（不存在可原样保留的近端尾块）且输入、输出与地址余量均有界时，
+  // 才把旧摘要与新增记录在同一次调用中交接；否则沿用原路径，确保近端块与缓存前缀不被多余改写。
+  const combined =
+    kept.length > 0 &&
+    input.contextWindow &&
+    (keptHeadroom <= 0 || overKeptLimit) &&
+    mergeCount === kept.length
+      ? formatCombinedPrior(kept)
+      : null
+  const singleShotHeadroom = combined ? headroomAfter(room, [], fold, input.density) : 0
+  const singleShotNetRoom = combined
+    ? singleShotHeadroom - Math.max(0, input.projectionBudget - replaced + 1)
+    : 0
+  const factsAddresses = new Set(factsContent(facts).match(ADDRESS) ?? [])
+  // 将被单次合并替换的旧块中、事实清单尚未覆盖的真实原文地址。门禁与生成后补齐共用同一集合；
+  // 新增执行记录已由输入上限约束，不按输出义务全量计入，同时保证单块旧摘要替换时也校验回查地址。
+  const carriedOldAddresses = combined
+    ? [...new Set(kept.flatMap(({ text }) => text.match(ADDRESS) ?? []))].filter(
+        (address) =>
+          !address.includes('…') && !address.includes('...') && !factsAddresses.has(address),
+      )
+    : []
+  const carriedAddressTokens = carriedOldAddresses.length
+    ? estimateText(carriedOldAddresses.join(' '), input.density)
+    : 0
+  const singleShotInputLimit = input.contextWindow
+    ? Math.min(Math.floor(input.contextWindow / 2), MAX_SINGLE_SHOT_INPUT_TOKENS)
+    : 0
+  const combine =
+    !!combined &&
+    singleShotHeadroom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
+    singleShotNetRoom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
+    carriedAddressTokens <=
+      Math.floor(Math.min(singleShotHeadroom, singleShotNetRoom) * MAX_SINGLE_SHOT_ADDRESS_SHARE) &&
+    estimateText(
+      `${combined}\n${segments.join('\n')}${factsContent(facts)}${input.todos ?? ''}`,
+      input.density,
+    ) +
+      2048 <
+      singleShotInputLimit
+  const retained = () => (combine ? [] : kept)
+  if (!combine && overKeptLimit) {
+    const merged = await mergeEarliest(
+      kept,
+      keptLimit,
+      room,
+      summarize,
+      input.density,
+      input.trace,
+      input.summarySink,
+      signal,
+    )
+    if (merged === null || signal?.aborted) return { status: 'aborted' }
+    if (Array.isArray(merged)) kept = merged
+    else if (headroomAfter(room, kept, fold, input.density) <= 0) {
+      // 必须先缩短旧摘要才能追加时，记录这次调用的真实结果，而不是把上游错误记为没有空间。
+      return summaryFailed(merged.reasonCode, merged.message)
+    }
+  }
+  const headroom = headroomAfter(room, retained(), fold, input.density)
+  if (headroom <= 0) return summaryFailed('no_headroom', '折叠后仍没有容纳摘要的空间')
+  // 历史分位数只作提示词篇幅指引，不充当协议容量上限，避免较小的历史观测截断正常摘要。
+  const guideFloor = combine ? carriedAddressTokens * 2 : 1
+  const promptGuide =
+    input.typicalSummaryTokens === null
+      ? headroom
+      : Math.min(headroom, Math.max(guideFloor, input.typicalSummaryTokens))
 
   let summary: string | null
   try {
     summary = await summarize(
-      buildSummaryPrompt(buildSegments(input.messages, input.actions), kept, input.todos, budget),
-      budget,
+      buildSummaryPrompt(
+        combine && combined ? [combined, ...segments] : segments,
+        retained(),
+        input.todos,
+        promptGuide,
+        facts,
+      ),
+      headroom,
       input.trace,
     )
   } catch (err) {
@@ -501,19 +666,32 @@ export async function compact(
   // 落库端另有一道检查，两处依据同一个信号。
   if (signal?.aborted) return { status: 'aborted' }
   if (!summary?.trim()) return summaryFailed('summary_empty', '摘要为空或被输出上限截断')
-  /*
-   * 「在预算内」检查：新块超出投影的固定部分、事实清单与旧块之外的剩余预算时作废摘要段，提示词中已写明该限制。
-   * 只有下方的「必须更小」检查不够：被替换的区域很大时，远超预算的摘要同样比它小，
-   * 压缩落库后占用仍在软阈值以上。
-   */
-  if (estimateText(summary.trim(), input.density) > headroom) {
-    return summaryFailed('over_budget', '摘要超出投影预算')
+  const netRoom = headroom - Math.max(0, input.projectionBudget - replaced + 1)
+  if (netRoom <= 0) return summaryFailed('not_smaller', '新投影不小于被替换的内容')
+  const oldAddresses = combine ? carriedOldAddresses : []
+  // 被替换的旧块可能含有模型未引用的原文地址；裁剪前补齐缺项，使完整摘要也可回查。
+  const missingAddresses = (text: string) => {
+    const present = new Set(text.match(ADDRESS) ?? [])
+    return oldAddresses.filter((address) => !present.has(address))
+  }
+  if (oldAddresses.length) {
+    const missing = missingAddresses(summary)
+    if (missing.length) summary += `\n\n原文地址：${missing.join(' ')}`
+  }
+  try {
+    summary = fitSummaryDraft(summary, netRoom, input.density, fold, input.summarySink)
+  } catch (err) {
+    return summaryFailed('summary_error', err instanceof Error ? err.message : String(err))
+  }
+  if (summary === null) return summaryFailed('no_headroom', '可用空间不足以保留摘要引用')
+  if (!input.summarySink && oldAddresses.length && missingAddresses(summary).length) {
+    return summaryFailed('no_headroom', '摘要节选无法容纳旧记录的回查地址，已保留原摘要块')
   }
 
   const candidate: CompactionManifest = {
     revision: (previous?.revision ?? 0) + 1,
-    summaries: [...kept, { text: summary.trim(), through: fold }],
-    condensedThrough: fold,
+    summaries: [...retained(), { text: summary.trim(), through: fold }],
+    condensedThrough: condenseThrough,
     compactedMessageCount: (previous?.compactedMessageCount ?? 0) + input.foldedMessageCount,
     facts,
     createdAt: Date.now(),
@@ -526,9 +704,6 @@ export async function compact(
    * 内容时，本次压缩反而增大上下文，且不产生任何错误。
    * 该检查同时约束事实包与摘要块跨多次压缩的累积：每次折叠后，模型取得的总量必须净减少。
    */
-  const replaced =
-    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
-    input.condensedRegionTokens
   if (estimateMessages(projectManifest(candidate), input.density) >= replaced) {
     return summaryFailed('not_smaller', '新投影不小于被替换的内容')
   }
@@ -577,7 +752,7 @@ export function summaryHeadroom(input: SpaceInput): number {
 }
 
 /** 只前移收纳线：摘要线、事实包、消息计数原样沿用；摘要块取调用方给出的列表。 */
-function advanceCondense(
+export function advanceCondense(
   previous: CompactionManifest | null,
   summaries: CompactionSummaryBlock[],
   fold: CompactionCut,
@@ -593,38 +768,116 @@ function advanceCondense(
 }
 
 /**
- * 合并最早的若干块：从第一块起累加到合计量的一半以上，至少两块。不足两块时原样返回。
+ * 合并或重压超标的旧摘要块，为本次新块腾出空间。
  *
+ * 常态下合并最早一半以上（至少两块）；当未合并的尾段本身仍不小于目标空间（例如体积过大的历史摘要块）时，
+ * 扩大范围直至合并全部旧块，单块超标时也支持重压至目标空间以内。
  * 只在一次本身即将落库的压缩中调用。合并产物必须小于被合并各块之和，否则保留原块；
  * 合并失败同样保留原块，不阻止追加新块。中断时返回 null。
  * 合并后的块覆盖到被合并的最后一块的位置，摘要线不变。
  */
+/**
+ * 计算超标旧块中需要合并的最早块数；返回 0 表示未超标或无需合并。
+ * 常态下合并最早一半以上（至少两块）且令剩余尾段低于目标上限；尾段本身不小于上限时扩大至全部旧块。
+ */
+function selectMergeCount(
+  blocks: readonly CompactionSummaryBlock[],
+  targetTokens: number,
+  density: TokenDensity,
+): number {
+  if (blocks.length === 0 || targetTokens <= 0) return 0
+  const sizes = blocks.map((block) => estimateText(block.text, density))
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  if (total <= targetTokens) return 0
+  if (blocks.length === 1) return 1
+  let count = 0
+  let merged = 0
+  while (count < blocks.length) {
+    merged += sizes[count]!
+    count++
+    const restTokens =
+      count < blocks.length ? estimateText(summariesText(blocks.slice(count)), density) : 0
+    if (count >= 2 && merged * 2 >= total && restTokens < targetTokens) break
+  }
+  return count
+}
+
+/** 单次交接时把本需全部改写的旧摘要块组织为带地址保留规则的前置材料。 */
+function formatCombinedPrior(blocks: readonly CompactionSummaryBlock[]): string {
+  const rule =
+    '以下旧摘要须与下方新增执行记录合并为同一份交接摘要，同一事项以较晚记录为准；' +
+    '生效约束、用户更正、待办归属、精确数值与文件路径原样保留。' +
+    '旧摘要中的 `[message:…]` 与 `[action:…]` 是原文地址，合并之后原文只能凭这些地址用 read_history 取回；' +
+    '每个保留条目附上原段中的对应地址，多条合并为一条时附上这几条的全部地址。'
+  if (blocks.length === 1) {
+    return `旧摘要（${rule}）：\n${blocks[0]!.text}`
+  }
+  return (
+    `按时间先后排列的 ${blocks.length} 段旧摘要（${rule}）：\n\n` +
+    blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  )
+}
+
 async function mergeEarliest(
   blocks: CompactionSummaryBlock[],
+  targetTokens: number,
+  room: number,
   summarize: Summarizer,
   density: TokenDensity,
   trace: SummaryTrace | undefined,
-): Promise<CompactionSummaryBlock[] | null> {
-  if (blocks.length < 2) return blocks
-  const sizes = blocks.map((block) => estimateText(block.text, density))
-  const total = sizes.reduce((sum, size) => sum + size, 0)
-  let count = 0
-  let merged = 0
-  while (count < blocks.length && (count < 2 || merged * 2 < total)) {
-    merged += sizes[count]!
-    count++
-  }
+  sink: CompactionInput['summarySink'],
+  signal?: AbortSignal,
+): Promise<CompactionSummaryBlock[] | Extract<CompactionOutcome, { status: 'failed' }> | null> {
+  const count = selectMergeCount(blocks, targetTokens, density)
+  if (count === 0) return blocks
   const earliest = blocks.slice(0, count)
+  const rest = blocks.slice(count)
+  const merged = earliest.reduce((sum, block) => sum + estimateText(block.text, density), 0)
+  const restWithSep =
+    rest.length > 0
+      ? estimateText(
+          summariesText([{ text: '', through: earliest.at(-1)!.through }, ...rest]),
+          density,
+        )
+      : 0
+  const slotTokens = Math.max(1, targetTokens - restWithSep)
   let text: string | null
+  const request = buildMergePrompt(earliest, {
+    slotTokens,
+    room,
+    restTokens: restWithSep,
+    mergedTokens: merged,
+  })
   try {
-    // 输出上限取被合并各块之和：不小于它的产物在下方同样弃用，以输出上限截断与弃用的结果相同。
-    text = await summarize(buildMergePrompt(earliest), merged, trace)
+    text = await summarize(request.prompt, request.budget, trace)
+    if (signal?.aborted) return null
+    if (text?.trim()) {
+      text = fitSummaryDraft(
+        text,
+        Math.min(slotTokens, request.budget, merged - 1),
+        density,
+        earliest.at(-1)!.through,
+        sink,
+      )
+      if (text === null)
+        return {
+          status: 'failed',
+          reasonCode: 'no_headroom',
+          message: '可用空间不足以保留摘要引用',
+        }
+    }
   } catch (err) {
     if (isAbortError(err)) return null
-    return blocks
+    return {
+      status: 'failed',
+      reasonCode: 'summary_error',
+      message: err instanceof Error ? err.message : String(err),
+    }
   }
-  if (!text?.trim() || estimateText(text.trim(), density) >= merged) return blocks
-  return [{ text: text.trim(), through: earliest.at(-1)!.through }, ...blocks.slice(count)]
+  if (!text?.trim()) {
+    return { status: 'failed', reasonCode: 'summary_empty', message: '摘要为空或被输出上限截断' }
+  }
+  return [{ text: text.trim(), through: earliest.at(-1)!.through }, ...rest]
 }
 
 /**
@@ -636,27 +889,48 @@ async function mergeEarliest(
 function buildSegments(
   messages: CompactionInput['messages'],
   actions: CompactionAction[],
+  facts: CompactionFacts,
+  previousFacts: CompactionFacts | undefined,
 ): string[] {
-  const out: string[] = []
-  for (const m of messages) {
+  const retained = new Set(facts.userConstraints)
+  const dialogue = messages.map((m) => {
     const text = (m.content ?? '').trim()
-    // 标注事实包只保存摘录的用户消息：摘要只为这些消息补写要求，其余消息在事实包中逐字保存。
-    const who =
-      m.role === 'assistant'
-        ? '助手'
-        : excerptedInFacts(text)
-          ? '用户（事实清单只保存摘录）'
-          : '用户'
-    const body = text + (m.role === 'user' && m.hasAttachments ? ATTACHED : '')
-    out.push(`[message:${m.id}] ${who}：${body}`)
-  }
+    const suffix = m.hasAttachments ? ATTACHED : ''
+    if (m.role === 'assistant') return `[message:${m.id}] 助手：${text}`
+    if (m.origin) return `[message:${m.id}] 后台回执：${text}${suffix}`
+    const who = !retained.has(userFact(m.id, text) + suffix)
+      ? '用户（未入事实清单）'
+      : excerptedInFacts(text)
+        ? '用户（事实清单只保存摘录）'
+        : '用户'
+    return `[message:${m.id}] ${who}：${text}${suffix}`
+  })
+  // 旧清单中的原话可能因为本次预算而退出；它们不在本段 messages 里，若不交接就再也不可见。
+  const displaced = previousFacts?.userConstraints.filter((f) => !retained.has(f)) ?? []
+  const out = displaced.length
+    ? [
+        `上段已收录、本次未入清单的旧用户记录（仅保留仍有效事项，无地址不要补写）：\n${displaced.join('\n')}`,
+      ]
+    : []
+  let cursor = 0
   for (const a of actions) {
+    const through = a.afterMessages ?? dialogue.length
+    while (cursor < through && cursor < dialogue.length) out.push(dialogue[cursor++]!)
     const parts = [`工具=${a.tool}`, `状态=${a.status}`]
-    if (a.target) parts.push(`目标=${a.target}`)
+    if (a.target && !(a.tool === 'run_command' && a.target.length > EXCERPT))
+      parts.push(`目标=${a.target}`)
+    if (a.task) {
+      parts.push(
+        a.task.state === 'active'
+          ? `后台任务=${a.task.id}（进行中，尚未结束）`
+          : `后台任务=${a.task.id}（已结束）`,
+      )
+    }
     if (a.errorCode) parts.push(`错误=${a.errorCode}`)
     if (a.summary) parts.push(`结果=${excerpt(a.summary, EXCERPT)}`)
     out.push(`[action:${a.stepId}] ${parts.join('；')}`)
   }
+  while (cursor < dialogue.length) out.push(dialogue[cursor++]!)
   return out
 }
 
@@ -692,7 +966,10 @@ function extractFacts(
   // 落盘产物的定位符。合并而不是替换：较早落盘的正文在压缩后仍须可以读取。
   const resources = new Set(previous?.resources ?? [])
   for (const a of actions) {
-    if (a.resourceId) resources.add(`${actionLabel(a)} → ${a.resourceId}`)
+    for (const id of a.resourceIds ?? [])
+      resources.add(
+        `${a.tool === 'run_command' ? `${a.tool} [action:${a.stepId}]` : actionLabel(a)} → ${id}`,
+      )
   }
   /*
    * 未解决项按时间顺序核销：同一工具对同一目标先失败后成功时，该失败不再列为未解决。
@@ -710,7 +987,7 @@ function extractFacts(
   }
 
   /*
-   * 用户消息全部进入事实包，约束类排在前面。投影中用户消息只有这一份，摘要不逐条复述。
+   * 用户消息按发生顺序进入事实包；预算不足时才按类别决定保留谁，不能据此颠倒新旧要求。
    *
    * 用正则筛选去留会遗漏：在真实会话上三条正则均未命中。逐字收录不会使投影超过原文：
    * 事实包是原文的子集，上限由「必须更小」检查与 `fitFacts` 的预算保证。
@@ -719,21 +996,40 @@ function extractFacts(
    * 位于后部的「不要…」既不被判定为约束，也不进入事实包。
    * 带附件的消息标注附件：摘要不复述用户消息，事实包不标注时这一信息在投影中不再出现。
    */
+  // 活动任务按编号增量维护：启动或仍在运行时登记，收到停止结果或结束回执时核销。
+  const activeTaskMap = new Map<string, string>()
+  for (const entry of previous?.activeTasks ?? []) {
+    const id = taskIdOfEntry(entry)
+    if (id) activeTaskMap.set(id, entry)
+  }
+  for (const a of actions) {
+    if (!a.task) continue
+    if (a.task.state === 'settled') {
+      activeTaskMap.delete(a.task.id)
+      continue
+    }
+    const existing = activeTaskMap.get(a.task.id)
+    const label = a.task.label ?? existing ?? a.task.id
+    activeTaskMap.delete(a.task.id)
+    activeTaskMap.set(a.task.id, label)
+  }
+
   const fresh: string[] = []
   for (const m of messages) {
     const text = (m.content ?? '').trim()
     if (!text || m.role !== 'user') continue
+    if (m.origin === 'command') {
+      for (const match of text.matchAll(TASK_RECEIPT_SETTLED)) {
+        if (match[1]) activeTaskMap.delete(match[1])
+      }
+    }
+    if (m.origin) continue
     fresh.push(userFact(m.id, text) + (m.hasAttachments ? ATTACHED : ''))
   }
-  const userConstraints = [
-    ...new Set([
-      ...(previous?.userConstraints ?? []),
-      ...fresh.filter(looksLikeConstraint),
-      ...fresh.filter((t) => !looksLikeConstraint(t)),
-    ]),
-  ]
+  const userConstraints = dedupeKeepLatest([...(previous?.userConstraints ?? []), ...fresh])
 
   const filesRead = mergeReads(previous?.filesRead ?? [], actions)
+  const activeTasks = [...activeTaskMap.values()]
 
   return {
     filesTouched: [...filesTouched],
@@ -741,6 +1037,7 @@ function extractFacts(
     userConstraints,
     ...(resources.size ? { resources: [...resources] } : {}),
     ...(filesRead.length ? { filesRead } : {}),
+    ...(activeTasks.length ? { activeTasks } : {}),
   }
 }
 
@@ -779,6 +1076,8 @@ function readProgressLine(p: FileReadProgress): string {
 
 /** 动作在事实清单中的名称：工具名加目标。未解决项按该名称逐字匹配核销。 */
 function actionLabel(a: CompactionAction): string {
+  if (a.tool === 'run_command' && a.target && a.target.length > EXCERPT)
+    return `${a.tool} #${new Bun.CryptoHasher('sha256').update(a.target).digest('hex')}`
   return `${a.tool}${a.target ? ` ${a.target}` : ''}`
 }
 
@@ -799,10 +1098,22 @@ function excerptedInFacts(text: string): boolean {
  * 未超出长度上限时写原文；超出时摘录带约束的句子，没有则取头部；截断过的附上 `[message:…]`，
  * 模型需要全文时据此用 `read_history` 取回。
  */
+function isReference(text: string): boolean {
+  return (
+    /旧稿|评审稿|原稿|基线|参照|参考|对照|模板|baseline|reference/i.test(text) &&
+    /[\\/]|[\w-]+\.[\w-]+/.test(text)
+  )
+}
+
 function userFact(id: string, text: string): string {
-  if (!excerptedInFacts(text)) return excerpt(text, EXCERPT)
-  const hits = text.split(/(?<=[。！？!?；;\n])/).filter(looksLikeConstraint)
-  return `${excerpt(hits.length ? hits.join(' ') : text, EXCERPT)}（原文 [message:${id}]）`
+  const source = `（原文 [message:${id}]）`
+  if (!excerptedInFacts(text)) return text + (isReference(text) ? source : '')
+  const sentences = text.split(/(?<=[。！？!?；;\n])/)
+  const refs = sentences.filter(isReference)
+  const hits = sentences.filter((s) => !isReference(s) && looksLikeConstraint(s))
+  if (refs.length)
+    return [...refs, ...(hits.length ? [excerpt(hits.join(' '), EXCERPT)] : [])].join(' ') + source
+  return `${excerpt(hits.length ? hits.join(' ') : text, EXCERPT)}${source}`
 }
 
 function dedupeKeepLatest(list: string[]): string[] {
@@ -836,22 +1147,27 @@ function fitFacts(facts: CompactionFacts, budget: number, density: TokenDensity)
     const kept: string[] = []
     for (let i = list.length - 1; i >= 0; i--) {
       const cost = estimateText(`- ${list[i]!}\n`, density)
-      if (spent + cost > budget) break
+      if (spent + cost > budget) continue
       spent += cost
       kept.push(list[i]!)
     }
     return kept.reverse()
   }
   const binding = take(facts.userConstraints.filter(looksLikeConstraint))
-  const userConstraints = [
-    ...binding,
-    ...take(facts.userConstraints.filter((t) => !looksLikeConstraint(t))),
-  ]
+  // 进行中的后台任务编号紧随用户硬约束收录，优先于普通对话消息与文件清单，避免丢失活动编号。
+  const activeTasks = take(facts.activeTasks ?? [])
+  const refs = take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && isReference(t)))
   const openItems = take(facts.openItems)
+  const resources = take(facts.resources ?? [])
+  const selected = new Set([
+    ...binding,
+    ...refs,
+    ...take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && !isReference(t))),
+  ])
+  const userConstraints = facts.userConstraints.filter((t) => selected.has(t))
   // 读取进度排在文件清单之前：缺少读取进度时模型无法得知读取位置，会从头重新读取。
   const readLines = new Set(take((facts.filesRead ?? []).map(readProgressLine)))
   const filesRead = (facts.filesRead ?? []).filter((p) => readLines.has(readProgressLine(p)))
-  const resources = take(facts.resources ?? [])
   const filesTouched = take(facts.filesTouched)
   return {
     filesTouched,
@@ -859,6 +1175,7 @@ function fitFacts(facts: CompactionFacts, budget: number, density: TokenDensity)
     userConstraints,
     ...(resources.length ? { resources } : {}),
     ...(filesRead.length ? { filesRead } : {}),
+    ...(activeTasks.length ? { activeTasks } : {}),
   }
 }
 
@@ -877,19 +1194,19 @@ const CHARS_PER_TOKEN_ZH = 0.6
  * 分节输出而不是一段并列的自由要求：并列要求会被模型视为风格建议，分节使遗漏可以检查。
  * 被折叠区域的主要内容是执行记录而不是对话，因此各节标题按执行记录组织。
  *
- * 用户消息在投影中只有事实清单一份。第一节只写事实清单不能体现的内容：更改与选定（事实清单中约束类排在前面，
- * 不按时间排列，无法判断哪条在后）、长消息中未进入摘录的要求。不要改为逐条列出全部用户消息：
- * 同一批消息在投影中保存两份，且每个新块都重新列出前面各块已列出的消息。
+ * 是否入选取决于预算，摘要只补充生效的更改、未收录的要求及事实之间的关系。
+ * 新摘要不应把仍收录的整批原话重复保存一份。
  */
 const SUMMARY_SECTIONS =
-  `## 用户要求的更改与补充\n用户消息另行保存在事实清单中，标注「事实清单只保存摘录」的长消息只保存其中一部分。` +
+  `## 用户要求的更改与补充\n用户消息另行保存在事实清单中，标注「事实清单只保存摘录」或「未入事实清单」的记录，须在交接中补足其生效要求、已完成事项和未办项。` +
   `本节写事实清单不能体现的内容，每条附该消息的 \`[message:…]\` 地址：` +
-  `用户对此前的要求、目标或做法所作的更改与选定，写明更改后的内容；长消息中用户提出的要求与约束，含其中的具体数值。` +
-  `没有时写「无」。\n\n` +
-  `## 已完成与产出\n修改了哪些文件、完成了什么。注明文件路径。\n\n` +
+  `用户对此前的要求、目标或做法所作的更改与选定，写明更改后的内容与生效条件；生效中的条件与授权优先于已作废的旧禁令，不得恢复已被更正替代的旧限制；` +
+  `长消息中用户提出的要求与约束，含其中的具体数值。没有时写「无」。\n\n` +
+  `## 已完成与产出\n注明产出路径及不可重复的编辑、提交、任务编号。已验收事项写明检查范围、结果与证据地址，对应的版本或修改记录，以及此后影响该结论的变化。` +
+  `记录不足就注明未知，不推定已通过或版本未变；写明尚需验证的部分和重验条件。\n\n` +
   `## 关键发现与结论\n查明了什么、确定了什么、为何如此确定。保留判断理由；` +
   `缺少理由会导致下一轮重复讨论。\n\n` +
-  `## 当前状态与未解决\n正在进行什么、在何处受阻、有哪些已知失败。\n\n` +
+  `## 当前状态与未解决\n正在进行什么、尚在运行的后台任务编号及其状态、在何处受阻、有哪些已知失败。未结束的任务不得记为已完成，也不得重复启动。\n\n` +
   `## 未完成的目标\n待办清单中没有的、尚未完成的目标，每条附原文地址。\n\n`
 
 /**
@@ -901,6 +1218,7 @@ function buildSummaryPrompt(
   previous: readonly CompactionSummaryBlock[],
   todos: string | null,
   budgetTokens: number,
+  facts: CompactionFacts,
 ): string {
   /*
    * 旧块原样保留在投影中，新块只覆盖本次折叠的区段，提示词因此写明新块的范围。
@@ -919,14 +1237,11 @@ function buildSummaryPrompt(
     SUMMARY_SECTIONS +
     `**不要复述工具调用过程**，只保留结论与产物；失败尝试的细节与重复的确认可以省略。\n\n` +
     /*
-     * 字数要求是硬约束，不是排版偏好。
-     *
-     * 摘要以 `max_tokens` 结束时整份作废（不完整的摘要外观完整，比没有摘要更有害）。
-     * 不告知模型预算时，模型按自身习惯输出、超出长度、被截断并作废，摘要段因此始终失败，
-     * 压缩只剩收纳段，占用无法下降，下一次预算依然很小。该循环在小窗口模型上必然出现。
+     * 篇幅指引保留给模型控制整体详略，防止无边界输出触发协议输出上限截断（`max_tokens` 作废整份摘要）。
+     * 不以精确字数红线约束：思考模型面对精确字符上限时会反复逐字计数与改写，耗尽数万思考 token。
      */
-    `**整份摘要控制在 ${Math.max(200, Math.floor(budgetTokens * CHARS_PER_TOKEN_ZH))} 字以内**，` +
-    `超出长度会被截断并整份作废。超长时压缩各节措辞，不得省略章节。\n\n` +
+    `请简明扼要地写出交接摘要，按实际需要精炼表述，篇幅大致不超过 ${roughCharGuide(budgetTokens * CHARS_PER_TOKEN_ZH)} 字，无需逐字计数。` +
+    `优先保留生效约束、关键结论与未完成项；篇幅不足时省略已结束的过程，以完整条目结束。\n\n` +
     /*
      * 定位符必须完整保留在摘要中。
      *
@@ -938,40 +1253,93 @@ function buildSummaryPrompt(
     `**原样写入**（例如「按 [message:ms_x] 的要求…」）。标记是原文的地址，` +
     `缺失后无法回溯原文。不要生成不存在的标记。\n\n` +
     `当前待办清单：${todos ? `\n${todos}` : '无。'}\n\n` +
+    `实际保留的事实清单：\n${factsContent(facts)}\n不要重复清单；补充已核实的关系，将相关参考文件的用途、精确路径与来源地址写在一起。\n\n` +
     `执行记录：\n${segments.join('\n')}`
   )
+}
+
+/** 将目标字数向下舍入为粗略篇幅，避免思考模型为满足精确上限反复计数。 */
+function roughCharGuide(chars: number): number {
+  const n = Math.max(1, Math.floor(chars))
+  if (n < 100) return n <= 20 ? n : Math.floor(n / 10) * 10
+  if (n < 1000) return Math.floor(n / 50) * 50
+  return Math.floor(n / 100) * 100
 }
 
 /** 摘要中的原文地址：`[message:…]` 与 `[action:…]`，写法见 `buildSegments`。 */
 const ADDRESS = /\[(?:message|action):[^\]\s]+\]/g
 
 /**
- * 合并最早若干块的提示词。各节取 `SUMMARY_SECTIONS`，与摘要提示词相同，同一事项以较晚一段为准。
+ * 合并或重压旧摘要块的提示词。各节取 `SUMMARY_SECTIONS`，与摘要提示词相同，同一事项以较晚一段为准。
  *
- * 字数上限按被合并各块自身的字数计算：原文地址（去重）全部计入，其余叙述减半。
- * 不要改为把 token 预算按 `CHARS_PER_TOKEN_ZH` 换算成字数：摘要块中地址与编号占比高，
- * 按纯中文的比例换算得到的上限只有原文的 15%–30%，常小于地址本身的总长，模型只能删去地址。
+ * 常态下（保留全部原文地址且叙述减半后仍给新摘要留出充裕空间）沿用被合并各块自身字数计算上限；
+ * 当旧摘要远超当前空间预算（例如历史多轮累积导致去重地址本身已超标，或单块超标需重压）时，
+ * 按实测字/token 比例收敛至 `slotTokens` 对应的字数上限，只强制保留未完成项、生效约束与最终产物的原文地址。
  */
-function buildMergePrompt(blocks: readonly CompactionSummaryBlock[]): string {
+function buildMergePrompt(
+  blocks: readonly CompactionSummaryBlock[],
+  budget: { slotTokens: number; room: number; restTokens: number; mergedTokens: number },
+): { prompt: string; budget: number } {
   const source = blocks.map((block) => block.text).join('\n')
   const occurrences = source.match(ADDRESS) ?? []
   const addressChars = [...new Set(occurrences)].join('').length
   const narrativeChars =
     blocks.reduce((sum, block) => sum + block.text.length, 0) - occurrences.join('').length
-  const limit = addressChars + Math.floor(narrativeChars / 2)
-  return (
-    `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
-    `同一事项以较晚一段的状态为准。各段中的结论、编号、数值与文件路径原样保留。\n\n` +
-    SUMMARY_SECTIONS +
-    /*
-     * 地址的定义写在合并提示词中：合并产物替换原块之后，模型只能凭这些地址取回原文。
-     * 只写「标记原样保留」时，模型在压缩篇幅时把地址当作可删的格式标记。
-     */
-    `\`[message:…]\` 与 \`[action:…]\` 是原文地址：合并之后，原文只能凭这些地址用 read_history 取回。` +
-    `合并结果中的每个条目附上它在原段中所附的全部地址；几个条目合并为一条时，附上这几条的全部地址。\n\n` +
-    `**整段控制在 ${limit} 字以内**，其中原文地址约 ${addressChars} 字。缩短篇幅时优先精简叙述，地址与编号逐个保留。\n\n` +
-    blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  const naturalLimit = addressChars + Math.floor(narrativeChars / 2)
+  const naturalTokens =
+    source.length > 0 && budget.mergedTokens > 0
+      ? Math.ceil(budget.mergedTokens * (naturalLimit / source.length))
+      : 0
+  const minReserve = Math.min(400, Math.floor(budget.room * 0.25))
+  const tight =
+    blocks.length === 1 || budget.room - (naturalTokens + budget.restTokens) < minReserve
+
+  if (!tight) {
+    return {
+      budget: budget.mergedTokens,
+      prompt:
+        `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
+        `同一事项以较晚一段的状态为准。各段中的结论、编号、数值与文件路径原样保留。\n\n` +
+        SUMMARY_SECTIONS +
+        /*
+         * 地址的定义写在合并提示词中：合并产物替换原块之后，模型只能凭这些地址取回原文。
+         * 只写「标记原样保留」时，模型在压缩篇幅时把地址当作可删的格式标记。
+         */
+        `\`[message:…]\` 与 \`[action:…]\` 是原文地址：合并之后，原文只能凭这些地址用 read_history 取回。` +
+        `合并结果中的每个条目附上它在原段中所附的全部地址；几个条目合并为一条时，附上这几条的全部地址。\n\n` +
+        `请精简合并，篇幅大致不超过 ${roughCharGuide(naturalLimit)} 字，无需逐字计数。缩短篇幅时优先精简叙述，地址与编号逐个保留，以完整条目结束。\n\n` +
+        blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n'),
+    }
+  }
+
+  const slotBudget = Math.min(budget.slotTokens, budget.mergedTokens)
+  const budgetChars = Math.max(
+    1,
+    budget.mergedTokens > 0
+      ? Math.floor(source.length * (budget.slotTokens / budget.mergedTokens))
+      : naturalLimit,
   )
+  const limit = Math.min(naturalLimit, budgetChars)
+  const intro =
+    blocks.length === 1
+      ? `以下是一段超出当前空间预算的历史交接摘要。请将其精简重压为一段，按下列各节输出，不要开场白；` +
+        `生效约束、未完成项与最终产物的结论、编号、数值与文件路径原样保留。\n\n`
+      : `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
+        `同一事项以较晚一段的状态为准。生效约束、未完成项与最终产物的结论、编号、数值与文件路径原样保留。\n\n`
+  const body =
+    blocks.length === 1
+      ? blocks[0]!.text
+      : blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  return {
+    budget: slotBudget,
+    prompt:
+      intro +
+      SUMMARY_SECTIONS +
+      `\`[message:…]\` 与 \`[action:…]\` 是原文地址，用于凭 read_history 取回原文。` +
+      `当前空间紧张，**只必须保留未完成项、生效约束与最终产物的原文地址**；已结束或已被较晚阶段覆盖的早期地址可以省略。\n\n` +
+      `请大幅精简合并，篇幅大致不超过 ${roughCharGuide(limit)} 字，无需逐字计数。优先保留未完成项、生效约束与最终产物，其余已结束过程高度概括，以完整条目结束。\n\n` +
+      body,
+  }
 }
 
 /**
@@ -990,15 +1358,15 @@ const SUMMARY_HEAD = '[此处是被压缩的早期对话摘要]\n\n'
  *
  * 括号中的定义是能力边界而不是解释。该消息以 user 角色出现，没有时态说明时其中的任务状态与当前指令
  * 无法区分；旧块不改写，其中的目标可能已过期，因此写明以待办清单与最后一段为准；摘要不复述用户消息，
- * 因此写明用户消息在事实清单中、更改以摘要的第一节为准：事实清单中约束类排在前面，较早的要求可能排在
- * 更改之后；缺少地址说明时，模型无法得知折叠的原文仍可取回，会将其视为已丢失，或重新执行一遍工作。
+ * 因此指明约束所在的位置；摘录不全或更改互相冲突时，应按时间核对用户原文，而非由摘要覆盖原话。
+ * 保留地址说明，使模型可回查原始证据而不必重做。
  * 不要写入 `revision`：只推进收纳线也会使其递增，而该消息紧跟 system，内容一变，
  * 整段历史的缓存前缀全部失效。
  */
 const SUMMARY_NOTE =
   `\n\n（摘要是历史记录，其中的任务状态是被压缩的那一段结束时的状态；摘要分为多段时按时间先后排列，` +
   `同一事项以最后一段为准；当前要做的事项以待办清单为准。用户消息保存在其后的事实清单中，长消息为摘录；` +
-  `「用户要求的更改与补充」记录用户的更改与长消息中的要求，与事实清单中的要求不一致时以该节为准；` +
+  `「用户要求的更改与补充」记录更改与摘录未含的要求；发生冲突时以较新的用户原文为准，先后不明时按地址回查；` +
   `「未完成的目标」是待办清单之外尚未完成的目标。` +
   `摘要中的 [message:…] / [action:…] 是原文地址，需要原文时用 read_history 取回。）`
 
@@ -1043,12 +1411,20 @@ function factsContent(f: CompactionFacts): string {
   const lines: string[] = []
   if (f.userConstraints.length)
     lines.push(`用户约束：\n${f.userConstraints.map((s) => `- ${s}`).join('\n')}`)
+  if (f.activeTasks?.length) {
+    lines.push(
+      `进行中的任务（尚未结束，不得记为已完成，不得重复启动）：\n${f.activeTasks.map((s) => `- ${s}`).join('\n')}`,
+    )
+  }
   if (f.filesRead?.length) {
     lines.push(
       `读取进度（续读从未读的行开始）：\n${f.filesRead.map((p) => `- ${readProgressLine(p)}`).join('\n')}`,
     )
   }
-  if (f.filesTouched.length) lines.push(`涉及文件：${f.filesTouched.join('、')}`)
+  // 读取进度中已经逐字写出的路径不在下一行重列。只比较完整路径，不合并同名文件。
+  const listedReads = new Set(f.filesRead?.map((entry) => entry.path))
+  const otherFiles = f.filesTouched.filter((path) => !listedReads.has(path))
+  if (otherFiles.length) lines.push(`涉及文件：${otherFiles.join('、')}`)
   if (f.resources?.length) {
     lines.push(
       `落盘产物（需要正文时用 read_resource 取回）：\n${f.resources.map((s) => `- ${s}`).join('\n')}`,

@@ -16,13 +16,16 @@ import {
 import {
   buildAdapter,
   type ChatRequest,
+  estimateText,
   failureDiagnostics,
   ProviderError,
+  type ProviderEvent,
   type ProviderProfile,
   type ProviderUsage,
   providerContentKind,
 } from '@qywork/ai'
-import { type EffortLevel, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
+import { type EffortLevel, log, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
+import { summaryReferences } from './summary-references.ts'
 
 export interface SummarizerOptions {
   /** 每次发起摘要时调用。轮次内的自动压缩返回本轮开始时的规格；手动压缩在发起时解析。 */
@@ -53,6 +56,7 @@ export interface SummarizerOptions {
  */
 export function makeSummarizer(opts: SummarizerOptions): Summarizer {
   return async (prompt, budgetTokens, trace) => {
+    let preparationStartedAt = Date.now()
     const profile = opts.profile()
     const adapter = buildAdapter(profile)
     const selectedEffort = opts.effort?.()
@@ -62,16 +66,11 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
         : undefined
     const willThink = effort !== undefined || adapter.spec.thinksByDefault
 
-    let text = ''
-    /** 摘要被输出上限截断。截断的摘要一律不采用：不完整的摘要在形式上是完整的。 */
-    let truncated = false
-    let finish: string | undefined
-    // 自动与手动摘要的请求和花费都由 trace 写回所属轮次。
-    let usage: ProviderUsage | null = null
+    const references = summaryReferences(prompt)
     const req: ChatRequest = {
       model: adapter.spec.id,
       system: [{ text: '你是会话摘要器。只输出摘要正文。' }],
-      messages: [{ role: 'user', content: prompt }],
+      messages: [{ role: 'user', content: references.prompt }],
       tools: [],
       /*
        * 会思考的模型不能以正文预算作为 `max_tokens`。
@@ -97,12 +96,12 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
      * 即导致手动压缩只完成收纳、摘要未完成，而同一时刻的主请求会自行恢复。
      */
     for (let resends = 0; ; resends++) {
-      text = ''
-      truncated = false
-      finish = undefined
-      usage = null
+      let text = ''
+      let done: Extract<ProviderEvent, { type: 'done' }> | undefined
+      let usage: ProviderUsage | null = null
       const requestId = trace.open(req, adapter, resends)
-      let sawEvent = false
+      // 请求登记晚于提示词处理；按请求号补充准备起点，其余时刻取自逐请求账本。
+      log.info('compaction', '摘要请求准备计时', { requestId, preparationStartedAt })
       let providerEvents = 0
       let lastEventAt = Date.now()
       // 在账本行写入之后、发出之前取得名额，排队时间不计入发出时刻。规则与主请求相同（`attempt.ts`）。
@@ -113,26 +112,24 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           opts.signal ?? new AbortController().signal,
         )
         release = granted
-        trace.sent(requestId)
         for await (const ev of adapter.stream(req)) {
-          if (ev.type !== 'request_prepared' && ev.type !== 'response_started') {
-            providerEvents++
-            lastEventAt = Date.now()
-          }
-          if (!sawEvent && ev.type !== 'request_prepared' && ev.type !== 'response_started') {
-            sawEvent = true
-            trace.firstEvent(requestId)
+          // 适配器在请求体装配完成后、调用传输层前报告 request_prepared。
+          if (ev.type === 'request_prepared') {
+            trace.sent(requestId)
+            continue
           }
           if (ev.type === 'response_started') {
             trace.headers(requestId, ev.headersAt, ev.cloudRequestId ?? null)
+            continue
           }
+          providerEvents++
+          lastEventAt = Date.now()
+          if (providerEvents === 1) trace.firstEvent(requestId)
           const kind = providerContentKind(ev)
           if (kind !== null && 'at' in ev) trace.content(requestId, ev.at, kind)
           if (ev.type === 'text_delta') text += ev.delta
-          else if (ev.type === 'done') {
-            truncated = ev.stopReason === 'max_tokens'
-            finish = ev.rawStopReason
-          } else if (ev.type === 'usage') {
+          else if (ev.type === 'done') done = ev
+          else if (ev.type === 'usage') {
             usage = ev.usage
           }
         }
@@ -151,7 +148,7 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           pe?.rejected ? 'rejected' : 'uncertain',
           pe?.usage ?? usage,
           aborted ? null : (pe?.code ?? 'internal_error'),
-          finish,
+          done?.rawStopReason,
           aborted ? null : err instanceof Error ? err.message : String(err),
         )
         const transient = !aborted && pe !== null && transientErrorCode(pe.code)
@@ -181,12 +178,22 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
         if (!resend || backoffMs === null) throw err
         await (opts.sleep ?? waitOrAbort)(backoffMs, opts.signal ?? new AbortController().signal)
         if (opts.signal?.aborted) throw err
+        preparationStartedAt = Date.now()
         continue
       }
 
-      trace.settle(requestId, 'received', usage, null, finish)
-      // 截断作废与空摘要使用同一终态：调用方据此判定摘要段未生成，收纳段照常写入数据库。
-      return truncated ? null : text.trim() || null
+      const completedNormally =
+        !!done && (done.stopReason === 'end_turn' || done.stopReason === 'stop_sequence')
+      const restored = completedNormally ? references.restore(text.trim()) : ''
+      const summaryTextTokens = restored ? estimateText(restored, adapter.spec.density) : null
+      trace.settle(requestId, 'received', usage, null, done?.rawStopReason, null, summaryTextTokens)
+      if (!done || done.stopReason === 'max_tokens') return null
+      if (done.stopReason !== 'end_turn' && done.stopReason !== 'stop_sequence') {
+        throw new Error(
+          done.refusal?.explanation || `摘要未完成：${done.rawStopReason || done.stopReason}`,
+        )
+      }
+      return restored || null
     }
   }
 }

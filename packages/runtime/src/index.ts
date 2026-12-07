@@ -49,8 +49,10 @@ export {
   configNotices,
   configPath,
   dataPath,
+  defaultEconomicCapFor,
   diagnoseConfig,
   diagnoseRunnable,
+  idleCompactionMinTokensFor,
   listMediaModels,
   loadConfig,
   type MediaModelEntry,
@@ -72,7 +74,14 @@ export {
   savedDisplayName,
 } from './config.ts'
 // 上下文面板：按会话实时计算，切换会话或刷新后仍可查询
-export { type ContextPanel, contextPanel } from './context-panel.ts'
+export {
+  type ContextPanel,
+  type ContextPanelOptions,
+  type CurrentEnvelope,
+  contextPanel,
+  envelopeFromRegistry,
+  panelEnvelopeFor,
+} from './context-panel.ts'
 // 扩展装配：插件、MCP 与 team。
 // `toolNamePrefix` / `pluginToolPrefix` 由此转出：CLI 不直接依赖 mcp / plugins 两个包，
 // 而 `qy mcp` / `qy doctor` / `qy plugins` 需要按前缀统计工具；
@@ -104,7 +113,13 @@ export {
 // 日志文件 sink：`qy serve` 启动时安装，此后各包的 `log.*` 写入 `<configDir>/logs/`
 export { type FileLogSink, fileLogSink, LOG_FILE } from './log-file.ts'
 // MCP 配置：server 的导入接口与会话里的模型工具共用同一份写入实现
-export { makeMcpConfigPort, mergeMcpServers, type WritableMcpScope } from './mcp-config-store.ts'
+export {
+  makeMcpConfigPort,
+  mcpServerNames,
+  mergeMcpServers,
+  removeMcpServer,
+  type WritableMcpScope,
+} from './mcp-config-store.ts'
 // 生成端口：会话中的生成工具与 server 的画布（界面发起的生成）共用同一份模型选择、校验与计价
 export { cancelMediaTask, makeMediaPort } from './media.ts'
 // 任一主请求的消息条目重建：server 的 `/api/requests/:id/items`

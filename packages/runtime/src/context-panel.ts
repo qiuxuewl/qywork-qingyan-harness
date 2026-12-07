@@ -21,20 +21,55 @@
  * 运行中读数为空（摘要请求、迁移前旧行）或该请求不在当前路线上时，退回本地测得值。
  */
 
-import { softLimit } from '@qywork/agent'
+import {
+  assembleMessages,
+  breakdownOf,
+  envelopeHashOf,
+  mediaCapabilitiesOf,
+  Ports,
+  runDensity,
+  softLimit,
+  ToolRegistry,
+} from '@qywork/agent'
+import {
+  type ChatRequest,
+  effortIsTransmittable,
+  estimateMessage,
+  estimateRequestForSpec,
+  estimateSchemasForSpec,
+  type LlmAdapter,
+  type ModelSpec,
+  modelContextPolicy,
+  reasoningReplay,
+} from '@qywork/ai'
 import type {
+  Attachment,
   ContextBreakdown,
   ContextOmitted,
   ConversationId,
   ProviderRequest,
 } from '@qywork/core'
-import { emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
+import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
+  conversationRejectsImages,
+  conversationRejectsVideos,
   getConversation,
   latestAnchoredProviderRequest,
   latestSentProviderRequest,
+  type RouteCalibrationSample,
+  recentRouteCalibrationSamples,
   type Store,
+  workspaceOf,
 } from '@qywork/store'
+import { RuntimeCompaction } from './compaction.ts'
+import type { QyConfig } from './config.ts'
+import { withAttachments } from './session/attachments.ts'
+import {
+  buildSessionSystemPrompt,
+  registerSessionBuiltinTools,
+  workspaceSessionPorts,
+} from './session.ts'
+import { buildHistory } from './transcript.ts'
 
 export interface ContextPanel {
   total: number
@@ -92,6 +127,7 @@ function anchorTokens(r: {
 
 type ContextModel = {
   id: string
+  contextWindow: number
   providerName: string
   providerKind: Exclude<ProviderRequest['providerKind'], null>
 }
@@ -100,7 +136,8 @@ function onRoute(r: ProviderRequest, model: ContextModel): boolean {
   return (
     r.model === model.id &&
     r.providerName === model.providerName &&
-    r.providerKind === model.providerKind
+    r.providerKind === model.providerKind &&
+    (!r.configuration || r.configuration.contextWindow === model.contextWindow)
   )
 }
 
@@ -112,9 +149,19 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
   const sent = latestSentProviderRequest(store, conversationId)
   const latest = latestAnchoredProviderRequest(store, conversationId)
   const manifest = getConversation(store, conversationId)?.compactionManifest
-  const snapshot = manifest?.contextAfter
+  const snapshot = manifest?.contextAfter as
+    | (NonNullable<typeof manifest>['contextAfter'] &
+        Partial<Pick<ContextModel, 'contextWindow' | 'providerName' | 'providerKind'>>)
+    | undefined
+  const sameSnapshot =
+    snapshot &&
+    snapshot.model === model.id &&
+    (!snapshot.providerName || snapshot.providerName === model.providerName) &&
+    (!snapshot.providerKind || snapshot.providerKind === model.providerKind) &&
+    (!snapshot.contextWindow || snapshot.contextWindow === model.contextWindow)
   const anchored =
     latest &&
+    (!sent || onRoute(sent, model)) &&
     onRoute(latest, model) &&
     (!manifest ||
       ((!snapshot?.basedOnProviderRequestId || latest.id > snapshot.basedOnProviderRequestId) &&
@@ -124,14 +171,258 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
       : null
   const compacted =
     !anchored &&
-    snapshot?.model === model.id &&
+    sameSnapshot &&
     // 快照继承其来源请求的计量口径，不能跨接口复用。尚无回执时仅有本地估算。
-    (latest ? onRoute(latest, model) : !sent || onRoute(sent, model))
+    (!sent || onRoute(sent, model)) &&
+    (latest ? onRoute(latest, model) : true)
       ? snapshot
       : null
-  return { sent, anchored, compacted }
+  const staleProjection =
+    snapshot && !compacted && !anchored && snapshot.basedOnProviderRequestId === (sent?.id ?? null)
+  return { sent, anchored, compacted, staleProjection }
 }
 
+type PanelModel = ContextModel & {
+  contextWindow: number
+  economicSoftCapTokens?: number | null
+}
+
+export interface ContextPanelOptions {
+  /**
+   * 仅在界面面板查询切换后的新路线估算时启用同路线近期样本校准。
+   * 默认关闭，确保轮次提示词快照与压缩触发依据不受校准系数影响。
+   */
+  calibrateSwitchedEstimate?: boolean
+}
+
+const MIN_CALIBRATION_SAMPLES = 3
+const MIN_CALIBRATION_RATIO = 0.5
+const MAX_CALIBRATION_RATIO = 2.5
+const MAX_CALIBRATION_IQR_RATIO = 1.35
+
+/**
+ * 根据同一路线近期成功锚定请求的「实报输入 / 本地未校准测量」比值中位数计算面板校准系数。
+ *
+ * 样本来自目标型号相同的系统指令与工具定义；长度不相近的请求不用于推算本次历史。
+ */
+export function routeEstimateFactor(
+  samples: readonly Pick<RouteCalibrationSample, 'measuredInputTokens' | 'actualInputTokens'>[],
+  measured: number,
+): number | null {
+  const ratios: number[] = []
+  for (const s of samples) {
+    if (s.measuredInputTokens <= 0 || s.actualInputTokens <= 0) continue
+    const ratio = s.actualInputTokens / s.measuredInputTokens
+    if (!(ratio >= MIN_CALIBRATION_RATIO && ratio <= MAX_CALIBRATION_RATIO)) continue
+    if (s.measuredInputTokens >= measured / 2 && s.measuredInputTokens <= measured * 2)
+      ratios.push(ratio)
+  }
+  if (ratios.length < MIN_CALIBRATION_SAMPLES) return null
+  ratios.sort((a, b) => a - b)
+  const quantile = (p: number) =>
+    ratios[Math.min(ratios.length - 1, Math.floor((ratios.length - 1) * p))]!
+  const q25 = quantile(0.25)
+  const q50 = quantile(0.5)
+  const q75 = quantile(0.75)
+  if (q75 / q25 > MAX_CALIBRATION_IQR_RATIO) return null
+  return q50
+}
+
+/** 系统与工具正文不在账本中。由会话装配方提供当前角色实际使用的信封，不以旧路线的计数换算。 */
+export type CurrentEnvelope = Pick<ChatRequest, 'system' | 'tools'> & {
+  adapter: Pick<LlmAdapter, 'spec' | 'transmits' | 'kind'>
+  providerName: string
+  fingerprint: string
+  pruneOldTurnReasoning?: boolean
+}
+
+/** 由当前会话已装配好的注册表与适配器构造重估信封，与 `makeLoop` 保持同一套系统提示与工具表。 */
+export function envelopeFromRegistry(
+  registry: ToolRegistry,
+  adapter: CurrentEnvelope['adapter'],
+  providerName: string,
+  extraSystem?: string,
+): CurrentEnvelope {
+  const text = buildSessionSystemPrompt(registry, adapter.spec, extraSystem)
+  const system: ChatRequest['system'] = [{ text, cacheBreakpoint: true }]
+  const tools = registry.schemas()
+  return {
+    system,
+    tools,
+    adapter,
+    providerName,
+    fingerprint: envelopeHashOf({ model: adapter.spec.id, system, tools }),
+    pruneOldTurnReasoning: modelContextPolicy(adapter.spec).reasoning.prunableOnRebuild,
+  }
+}
+
+/**
+ * 在不创建运行期 Session、也不要求配置 API key 的情况下，按配置与规格构造用于上下文面板重估的信封。
+ * 工具筛选与 `Session` 构造函数同源。
+ */
+export function panelEnvelopeFor(opts: {
+  config: QyConfig
+  spec: ModelSpec
+  kind: LlmAdapter['kind']
+  providerName: string
+  workspaceRoot?: string
+  ports?: Ports
+  allowedTools?: readonly string[]
+  member?: boolean
+  extraSystem?: string
+}): CurrentEnvelope {
+  const registry = new ToolRegistry()
+  const ports = opts.workspaceRoot
+    ? workspaceSessionPorts(opts.workspaceRoot, opts.ports)
+    : (opts.ports ?? new Ports())
+  registerSessionBuiltinTools(registry, ports, {
+    config: opts.config,
+    ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
+    ...(opts.member !== undefined ? { member: opts.member } : {}),
+  })
+  const adapter: CurrentEnvelope['adapter'] = {
+    kind: opts.kind,
+    spec: opts.spec,
+    transmits: {
+      effort: effortIsTransmittable(opts.spec),
+      ...(opts.kind === 'openai_chat_completions' ? { video: opts.spec.video } : {}),
+    },
+  }
+  return envelopeFromRegistry(registry, adapter, opts.providerName, opts.extraSystem)
+}
+
+async function estimateNext(
+  store: Store,
+  conversationId: ConversationId,
+  model: PanelModel,
+  compactAt: number,
+  head: CurrentEnvelope,
+  calibrate: boolean,
+): Promise<ContextPanel> {
+  const { adapter } = head
+  if (
+    adapter.spec.id !== model.id ||
+    adapter.kind !== model.providerKind ||
+    head.providerName !== model.providerName ||
+    adapter.spec.contextWindow !== model.contextWindow
+  )
+    throw new Error('请求信封与当前会话路线不一致')
+  const workspace = workspaceOf(store, conversationId)
+  if (!workspace) throw new Error('本会话未找到对应的项目目录')
+  const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
+  const imagesRejected = conversationRejectsImages(
+    store,
+    conversationId,
+    model.providerName,
+    model.id,
+  )
+  const videosRejected = conversationRejectsVideos(
+    store,
+    conversationId,
+    model.providerName,
+    model.id,
+  )
+  const density = runDensity(adapter, videosRejected)
+  const p = new RuntimeCompaction({
+    store,
+    conversationId,
+    workspaceRoot: workspace.rootPath,
+    messageIdUpperBound: null,
+    preserveAssistantReasoning,
+    ...(head.pruneOldTurnReasoning !== undefined
+      ? { pruneOldTurnReasoning: head.pruneOldTurnReasoning }
+      : {}),
+    summarize: async () => {
+      throw new Error('面板重估不生成摘要')
+    },
+  })
+  const history = await buildHistory(
+    store,
+    conversationId,
+    null,
+    (text, files) => withAttachments(workspace.rootPath, text, files as Attachment[]),
+    { preserveAssistantReasoning },
+  )
+  const { messages, projected } = assembleMessages(history, (raw) => p.project(raw), {
+    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected }),
+    replay: reasoningReplay(adapter.spec),
+    envelope: head.fingerprint,
+  })
+  const req = {
+    model: model.id,
+    system: head.system,
+    tools: head.tools,
+    messages,
+    maxOutputTokens: null,
+  }
+  const spec = { ...adapter.spec, density }
+  const measured = estimateRequestForSpec(req, spec)
+  let total = measured
+  if (calibrate) {
+    const profile = model.providerName === CLOUD_PROVIDER ? spec.cloudSwitchInput : undefined
+    if (profile?.protocol === model.providerKind) {
+      // 只调整已标定的请求开销或工具项，正文、图像与历史仍取目标型号的实际投影。
+      const toolDelta =
+        profile.toolScale === undefined
+          ? 0
+          : estimateSchemasForSpec(req.tools, spec) * (profile.toolScale - 1)
+      total = Math.max(1, Math.round(measured + (profile.fixedTokens ?? 0) + toolDelta))
+    } else {
+      const factor = routeEstimateFactor(
+        recentRouteCalibrationSamples(store, {
+          providerName: model.providerName,
+          providerKind: model.providerKind,
+          model: model.id,
+          fingerprint: head.fingerprint,
+        }),
+        measured,
+      )
+      if (factor !== null) total = Math.max(1, Math.round(measured * factor))
+    }
+  }
+  const limit = model.contextWindow
+  const omitted = emptyOmitted()
+  for (const [list, sign] of [
+    [history, 1],
+    [projected, -1],
+  ] as const) {
+    for (const m of list)
+      if (m._messageId)
+        omitted[
+          m.role === 'tool' || m._group === 'intermediateContent'
+            ? 'intermediateOriginal'
+            : 'historyOriginal'
+        ] += sign * estimateMessage(m, density)
+  }
+  omitted.intermediateOriginal = Math.max(0, omitted.intermediateOriginal)
+  omitted.historyOriginal = Math.max(0, omitted.historyOriginal)
+  return {
+    total,
+    measured,
+    limit,
+    compactAt,
+    source: 'estimated',
+    percent: Math.round((total / limit) * 1000) / 10,
+    freeSpace: Math.max(0, limit - total),
+    breakdown: reconcileBreakdown(breakdownOf(req, density, adapter.spec), total),
+    omitted,
+  }
+}
+
+export function contextPanel(
+  store: Store,
+  conversationId: ConversationId,
+  model: PanelModel,
+  compactPercent: number,
+): ContextPanel
+export function contextPanel(
+  store: Store,
+  conversationId: ConversationId,
+  model: PanelModel,
+  compactPercent: number,
+  prepare: () => CurrentEnvelope | Promise<CurrentEnvelope>,
+  options?: ContextPanelOptions,
+): ContextPanel | Promise<ContextPanel>
 export function contextPanel(
   store: Store,
   conversationId: ConversationId,
@@ -145,14 +436,17 @@ export function contextPanel(
     /** 真值锚点必须与当前接口路线完全一致。 */
     providerName: string
     providerKind: Exclude<ProviderRequest['providerKind'], null>
+    economicSoftCapTokens?: number | null
   },
   /** 窗口所在档的触发比例，按当前设置解析（`compactPercentFor`）。只在没有可用的请求行触发线时使用。 */
   compactPercent: number,
-): ContextPanel {
+  prepare?: () => CurrentEnvelope | Promise<CurrentEnvelope>,
+  options?: ContextPanelOptions,
+): ContextPanel | Promise<ContextPanel> {
   const limit = Math.max(1, model.contextWindow)
 
   // 分组明细取最近一次已发送的请求：它描述的是模型当前取得的上下文。
-  const { sent, anchored, compacted } = contextBasis(store, conversationId, model)
+  const { sent, anchored, compacted, staleProjection } = contextBasis(store, conversationId, model)
   /*
    * 触发线优先取最近一次主请求写入的值：一轮之内触发线不变，运行中修改设置不改变本轮已显示的刻度，
    * 新设置在下一轮的请求行写入后显示。该请求不在当前路线或窗口不同（切换了模型或修改了窗口）时，
@@ -161,7 +455,14 @@ export function contextPanel(
   const compactAt =
     (sent && onRoute(sent, model) && sent.configuration?.contextWindow === model.contextWindow
       ? sent.configuration.compactAt
-      : undefined) ?? softLimit({ contextWindow: limit, compactPercent })
+      : undefined) ??
+    softLimit({
+      contextWindow: limit,
+      compactPercent,
+      ...(model.economicSoftCapTokens !== undefined
+        ? { economicSoftCapTokens: model.economicSoftCapTokens }
+        : {}),
+    })
   /*
    * 手动压缩后没有紧随其后的 provider 请求，逐请求账仍是压缩前的数值。
    * manifest 上的派生快照只在它仍基于当前最后一次请求且模型未更换时生效；
@@ -177,6 +478,24 @@ export function contextPanel(
   // 不要返回 `available: false`：前端据此完全不渲染，新会话的上下文字段
   // 为空，界面显示为功能缺失而不是尚未占用。
   // 窗口是模型的属性，不是请求的属性：未发送任何请求时也能确定窗口大小。
+  if (staleProjection || (sent && !onRoute(sent, model))) {
+    if (!prepare)
+      throw new Error('当前路线没有可用的上下文快照，重估需要本会话的系统提示词与工具定义')
+    return Promise.resolve(prepare()).then((head) =>
+      estimateNext(
+        store,
+        conversationId,
+        model,
+        compactAt,
+        head,
+        options?.calibrateSwitchedEstimate === true &&
+          sent !== null &&
+          (sent.model !== model.id ||
+            sent.providerName !== model.providerName ||
+            sent.providerKind !== model.providerKind),
+      ),
+    )
+  }
   if (!sent) {
     const total = currentCompaction?.total ?? 0
     return {
@@ -216,7 +535,7 @@ export function contextPanel(
    * 上下文，是另一份内容的真值，其误差比估算更难察觉。此时退回估算口径，如实标为
    * `estimated`，下一轮回执到达后重新锚定。
    */
-  const live = onRoute(sent, model) ? sent.occupancyTokens : null
+  const live = sent.occupancyTokens
   const { total, source } =
     anchored?.id === sent.id
       ? { total: anchorTokens(anchored), source: 'actual' as const }

@@ -1358,6 +1358,7 @@ input.memory-edit-name:focus {
 }
 .entry-extra.bad {
   color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 /* ── 空态框 ──

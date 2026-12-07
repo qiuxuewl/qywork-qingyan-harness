@@ -73,9 +73,9 @@ async function exchange(
   }
 }
 
-describe('MiniMax M3.1 与 Step 5 协议映射', () => {
+describe('MiniMax 与 Step 5 协议映射', () => {
   test('Chat 原生工具 schema、思考输出和工具续轮；Step 根级缓存命中只计一次', async () => {
-    for (const model of ['MiniMax-M3.1-Flash', 'step-5-preview']) {
+    for (const model of ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'step-5-preview']) {
       const { body, events } = await exchange(
         model,
         'openai_chat_completions',
@@ -166,71 +166,77 @@ describe('MiniMax M3.1 与 Step 5 协议映射', () => {
     }
   })
 
-  test('MiniMax Responses 用 reasoning_text 数组回放，工具结果继续同一轮', async () => {
-    const { body, events } = await exchange(
-      'MiniMax-M3.1-Flash',
-      'openai_responses',
-      [
-        { type: 'response.reasoning_text.delta', delta: '接着读' },
-        {
-          type: 'response.completed',
-          response: {
-            status: 'completed',
-            output: [
-              {
-                type: 'function_call',
-                call_id: 'c2',
-                name: 'read_file',
-                arguments: '{"path":"b.ts"}',
-              },
-            ],
-          },
-        },
-      ],
-      {
-        effort: 'xhigh',
-        maxOutputTokens: 600_000,
-        messages: [
-          { role: 'assistant', content: '计划', reasoningContent: '文本轮思考' },
-          { role: 'user', content: '继续' },
+  test.each([
+    ['MiniMax-M4', 262_144],
+    ['MiniMax-M3.1-Flash', 524_288],
+  ] as const)(
+    '%s Responses 用 reasoning_text 数组回放，工具结果继续同一轮',
+    async (model, limit) => {
+      const { body, events } = await exchange(
+        model,
+        'openai_responses',
+        [
+          { type: 'response.reasoning_text.delta', delta: '接着读' },
           {
-            role: 'assistant',
-            content: '',
-            reasoningContent: '工具轮思考',
-            toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            type: 'response.completed',
+            response: {
+              status: 'completed',
+              output: [
+                {
+                  type: 'function_call',
+                  call_id: 'c2',
+                  name: 'read_file',
+                  arguments: '{"path":"b.ts"}',
+                },
+              ],
+            },
           },
-          { role: 'tool', toolCallId: 'c1', content: '内容' },
         ],
-      },
-    )
-    expect(body.reasoning).toEqual({ effort: 'xhigh' })
-    expect(body.max_output_tokens).toBe(524_288)
-    expect(body.prompt_cache_key).toBeUndefined()
-    const input = body.input as Record<string, unknown>[]
-    expect(input.filter((i) => i.type === 'reasoning')).toEqual([
-      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '文本轮思考' }] },
-      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '工具轮思考' }] },
-    ])
-    expect(input).toContainEqual({ type: 'function_call_output', call_id: 'c1', output: '内容' })
-    expect(body.tools).toEqual([
-      {
-        type: 'function',
-        name: tools[0]!.name,
-        description: tools[0]!.description,
-        parameters: tools[0]!.parameters,
-      },
-    ])
-    expect(events).toContainEqual({
-      type: 'thinking_delta',
-      delta: '接着读',
-      at: expect.any(Number),
-    })
-    expect(events).toContainEqual({
-      type: 'tool_calls',
-      calls: [{ id: 'c2', name: 'read_file', arguments: { path: 'b.ts' } }],
-      at: expect.any(Number),
-    })
-  })
+        {
+          effort: 'xhigh',
+          maxOutputTokens: 600_000,
+          messages: [
+            { role: 'assistant', content: '计划', reasoningContent: '文本轮思考' },
+            { role: 'user', content: '继续' },
+            {
+              role: 'assistant',
+              content: '',
+              reasoningContent: '工具轮思考',
+              toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            },
+            { role: 'tool', toolCallId: 'c1', content: '内容' },
+          ],
+        },
+      )
+      expect(body.reasoning).toEqual({ effort: 'xhigh' })
+      expect(body.max_output_tokens).toBe(limit)
+      expect(body.prompt_cache_key).toBeUndefined()
+      const input = body.input as Record<string, unknown>[]
+      expect(input.filter((i) => i.type === 'reasoning')).toEqual([
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '文本轮思考' }] },
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '工具轮思考' }] },
+      ])
+      expect(input).toContainEqual({ type: 'function_call_output', call_id: 'c1', output: '内容' })
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          name: tools[0]!.name,
+          description: tools[0]!.description,
+          parameters: tools[0]!.parameters,
+        },
+      ])
+      expect(events).toContainEqual({
+        type: 'thinking_delta',
+        delta: '接着读',
+        at: expect.any(Number),
+      })
+      expect(events).toContainEqual({
+        type: 'tool_calls',
+        calls: [{ id: 'c2', name: 'read_file', arguments: { path: 'b.ts' } }],
+        at: expect.any(Number),
+      })
+    },
+  )
 })
 
 describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
@@ -436,5 +442,62 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
       reasoning.items,
     )
     expect(buildInput(messages, 'none').some((i) => i.type === 'reasoning')).toBe(false)
+  })
+
+  test('Grok 4.6 与 4.5 在 Responses 上发送 prompt_cache_key、encrypted_content 与原生 schema', async () => {
+    for (const model of ['grok-4.6', 'grok-4.5']) {
+      const { body } = await exchange(
+        model,
+        'openai_responses',
+        [{ type: 'response.completed', response: { status: 'completed', output: [] } }],
+        {
+          messages: [
+            {
+              role: 'assistant',
+              content: '已读',
+              responseReasoning: reasoning,
+              toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            },
+            { role: 'tool', toolCallId: 'c1', content: '内容' },
+          ],
+        },
+      )
+      expect(body.prompt_cache_key).toBe('stable-conversation')
+      expect(body.include).toEqual(['reasoning.encrypted_content'])
+      expect((body.input as unknown[])[0]).toEqual(reasoning.items[0])
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          name: tools[0]!.name,
+          description: tools[0]!.description,
+          parameters: tools[0]!.parameters,
+        },
+      ])
+    }
+  })
+
+  test('收敛默认契约后，Gemini 3.x、Kimi、GLM 5.2 与 MiniMax M3 在 Chat 上发送原生 schema 且不发送 prompt_cache_key', async () => {
+    const frames = [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]
+    for (const model of [
+      'gemini-3.8-flash',
+      'gemini-3.1-pro-preview',
+      'kimi-k3.1-pro',
+      'glm-5.2',
+      'MiniMax-M3',
+      'qwen3.7-flash',
+    ]) {
+      const { body } = await exchange(model, 'openai_chat_completions', frames)
+      expect(body.prompt_cache_key).toBeUndefined()
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          function: {
+            name: tools[0]!.name,
+            description: tools[0]!.description,
+            parameters: tools[0]!.parameters,
+          },
+        },
+      ])
+    }
   })
 })

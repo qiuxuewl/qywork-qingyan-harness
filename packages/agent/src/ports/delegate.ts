@@ -7,6 +7,32 @@ import type {
 } from '@qywork/core'
 import { definePort } from './key.ts'
 
+/** 交接给同模型续作子 agent 的单个文件位置与版本声明。 */
+export interface SubagentHandoffFile {
+  /** 当前工作区内的文件路径。 */
+  path: string
+  /** 可选：关键行范围或区段说明（如 `120-185`）。 */
+  lines?: string
+  /** 可选：预期内容 SHA-256（完整或不少于 8 位前缀，允许带 `sha256:`）；省略时按父会话读取记录核对。 */
+  version?: string
+  /** 可选：父会话针对该文件已核实的要点；版本变化或无法核实时不传达。 */
+  summary?: string
+}
+
+/**
+ * 父会话向同模型接续子任务显式传递的交接信息。
+ *
+ * 仅在有意接续任务时由调用方显式填写 `mode: 'continuation'`；省略时不共享父会话结论。
+ * 派发实现统一核对同模型、同工作区、非独立评审与磁盘版本，不另建状态库。
+ */
+export interface SubagentHandoff {
+  mode: 'continuation'
+  /** 父会话已核实的结论与约束要点。 */
+  conclusions?: string[]
+  /** 需要交接位置与版本的工作区文件清单。 */
+  files?: SubagentHandoffFile[]
+}
+
 export interface SubagentSummary {
   id: string
   kind: SubagentKind
@@ -16,8 +42,7 @@ export interface SubagentSummary {
   /** 按其在卡片上最后一次出现时的状态判定：working = running，failed / interrupted = failed，其余为 idle。 */
   status: 'running' | 'idle' | 'failed'
   /**
-   * 再次派发时是否延续上一轮。角色与临时子 agent 恒为 true；外部 CLI 须已返回会话号
-   * 且该 CLI 支持续接，否则再次派发等同于新建会话，不保留上一轮的上下文。
+   * 是否可直接续接原会话。外部 CLI 没有可续接的句柄时，只能将父会话保存的派发记录交接给独立的 CLI 会话。
    */
   resumable: boolean
 }
@@ -107,6 +132,8 @@ export interface DelegatePort {
     model?: string
     /** 本次派发的思考档位，新建与续接均生效；实现方按子 agent 实际使用的模型校验。 */
     effort?: EffortLevel
+    /** 仅用于同模型有意接续当前任务的显式交接信息；独立评审、其他模型与外部 CLI 禁止传入。 */
+    handoff?: SubagentHandoff
     runId: string
     stepId?: string
     nodeId?: string

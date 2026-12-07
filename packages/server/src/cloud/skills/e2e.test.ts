@@ -162,18 +162,18 @@ function expectNoProtectedText(): void {
 test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移除标记', async () => {
   let reads = 0
   cloud.respond = (body) => {
-    if (isSummary(body)) return textReply('摘要：已读取技能主文档与参考资料。')
+    if (isSummary(body)) return textReply(body, '摘要：已读取技能主文档与参考资料。')
     const result = lastToolResult(body)
-    if (!result) return toolCallReply('c_skill', 'read_file', { path: SKILL_PATH })
+    if (!result) return toolCallReply(body, 'c_skill', 'read_file', { path: SKILL_PATH })
     if (result.totalLines !== BIG_LINES) {
-      return toolCallReply('c_read_0', 'read_file', { path: BIG_PATH })
+      return toolCallReply(body, 'c_read_0', 'read_file', { path: BIG_PATH })
     }
     const next = result.nextOffset
     if (typeof next === 'number' && reads < 3) {
       reads++
-      return toolCallReply(`c_read_${reads}`, 'read_file', { path: BIG_PATH, offset: next })
+      return toolCallReply(body, `c_read_${reads}`, 'read_file', { path: BIG_PATH, offset: next })
     }
-    return textReply('已读完。')
+    return textReply(body, '已读完。')
   }
 
   const events = await ask('按短剧流程处理')
@@ -181,7 +181,8 @@ test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移�
   expect(events.find((e) => e.type === 'run.finished')).toMatchObject({ status: 'done' })
 
   const turns = cloud.received.filter((raw) => !raw.includes('交接摘要'))
-  // 第一次请求：内置技能以名称与描述列入技能索引，没有技能文件的内容与标记。
+  // 第一次请求：内置技能以名称与描述列入内置技能分节，没有技能文件的内容与标记。
+  expect(turns[0]).toContain('### 内置技能（由云端提供）')
   expect(turns[0]).toContain('短剧流程：按步骤生成短剧')
   expect(markersIn(turns[0]!)).toEqual([])
 
@@ -204,12 +205,24 @@ test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移�
   expect(firstSegment.end).toBeLessThan(BIG_LINES)
   expect(bigMarkers.some((m) => m.start === firstSegment.end + 1)).toBe(true)
 
-  // 读取第二段之前收纳了第一段：之后的请求不再含第一段的标记，信封注明正文已移除。
-  const firstLine = markersIn(turns[2]!).find((m) => parseSkillMarker(m)?.start === 1)!
-  const after = turns.findIndex((raw, i) => i > 2 && !raw.includes(firstLine))
+  // 收纳后第一段参考资料的标记消失，信封注明正文已移除，未读行段仍随请求发送。
+  const firstLine = markersIn(turns[2]!).find((line) => {
+    const marker = parseSkillMarker(line)
+    return marker?.path === 'references/big.md' && marker.start === 1
+  })
+  expect(firstLine).toBeDefined()
+  const after = turns.findIndex((raw, i) => i > 2 && !raw.includes(firstLine!))
   expect(after).toBeGreaterThan(2)
   expect(turns[after]).toContain('\\"result_omitted\\":true')
-  expect(markersIn(turns[after]!).length).toBeGreaterThan(0)
+  expect(turns[after]).not.toContain(skillMarker!)
+  expect(
+    markersIn(turns[after]!).some((line) => {
+      const marker = parseSkillMarker(line)
+      return marker?.path === firstSegment.path && marker.start > firstSegment.end
+    }),
+  ).toBe(true)
+  expect(logs.some((line) => line.includes('触发压缩'))).toBe(true)
+  expect(logs.some((line) => line.includes('会话历史未完整送达模型'))).toBe(false)
 
   expectNoProtectedText()
 }, 60_000)
@@ -227,7 +240,7 @@ test('会话中途权益被取消：本轮以 skill_rejected 结束，不重发�
     const run = listRuns(store, conversationId!).at(-1)!
     expect([run.errorCode, run.errorMessage]).toEqual(['skill_rejected', message])
     const rows = listProviderRequests(store, run.id)
-    expect(rows.map((r) => [r.status, r.errorMessage, r.diagnostic?.retry.decision])).toEqual([
+    expect(rows.map((r) => [r.status, r.errorMessage, r.diagnostic?.retry?.decision])).toEqual([
       ['rejected', message, 'not_retryable'],
     ])
   } finally {
@@ -238,7 +251,9 @@ test('会话中途权益被取消：本轮以 skill_rejected 结束，不重发�
 
 test('含标记的请求被容量拒绝后压缩一次再重发，重发的请求中较早的标记已移除', async () => {
   cloud.respond = (body) =>
-    isSummary(body) ? textReply('摘要：已读取技能主文档与参考资料。') : textReply('继续完成。')
+    isSummary(body)
+      ? textReply(body, '摘要：已读取技能主文档与参考资料。')
+      : textReply(body, '继续完成。')
   cloud.rejectNext = Response.json(
     {
       type: 'error',
@@ -264,7 +279,7 @@ test('含标记的请求被容量拒绝后压缩一次再重发，重发的请�
   expect(markersIn(cloud.forwarded.at(-1)!)).toEqual([])
 
   const run = listRuns(store, conversationId!).at(-1)!
-  const decisions = listProviderRequests(store, run.id).map((r) => r.diagnostic?.retry.decision)
+  const decisions = listProviderRequests(store, run.id).map((r) => r.diagnostic?.retry?.decision)
   expect(decisions).toContain('context_compaction')
   expectNoProtectedText()
 }, 60_000)
@@ -276,20 +291,29 @@ test('read_skill 按索引中的名称读取内置技能：回执为标记与技
     join(local, 'SKILL.md'),
     '---\nname: 短剧流程\ndescription: 本地的同名技能\n---\n\n本地正文\n',
   )
+  const projectOnly = join(workspaceRoot, '.agents', 'skills', 'project-only')
+  await mkdir(projectOnly, { recursive: true })
+  await writeFile(
+    join(projectOnly, 'SKILL.md'),
+    '---\nname: 项目脚本\ndescription: 项目本地的创作技能\n---\n\n项目本地正文\n',
+  )
   conversationId = undefined
   let result: Record<string, unknown> | null = null
   cloud.respond = (body) => {
     const last = lastToolResult(body)
-    if (!last) return toolCallReply('c_skill', 'read_skill', { name: '短剧流程' })
+    if (!last) return toolCallReply(body, 'c_skill', 'read_skill', { name: '短剧流程' })
     result = last
-    return textReply('已读取。')
+    return textReply(body, '已读取。')
   }
   const before = cloud.received.length
   const events = await ask('按短剧流程处理', ['read_skill'])
   expect(events.filter((e) => e.type === 'run.error')).toEqual([])
 
   const sent = cloud.received.slice(before)
+  expect(sent[0]).toContain('### 内置技能（由云端提供）')
   expect(sent[0]).toContain('短剧流程：按步骤生成短剧')
+  expect(sent[0]).toContain('### 项目技能（本机工作区 .agents/skills/）')
+  expect(sent[0]).toContain('项目脚本：项目本地的创作技能')
   expect(sent[0]).not.toContain('本地的同名技能')
   expect(result).toMatchObject({ name: '短剧流程', dir: `cloud-skill://${PKG}`, scope: 'builtin' })
   const [marker] = markersIn(sent[1]!)

@@ -293,3 +293,23 @@ export async function importSkills(
   result.ok = result.failures.length === 0 && result.installed.length > 0
   return result
 }
+
+/** 该层已安装的技能名称：与 `commitSkillDirectory` 的同名冲突判定扫描同一目录。 */
+export async function skillNamesInLayer(
+  workspace: string,
+  scope: WritableScope,
+): Promise<Set<string>> {
+  return new Set((await scanSkillDir(skillLayerRoot(workspace, scope), scope)).map((s) => s.name))
+}
+
+/** 该层中名称为 `name` 的技能目录（绝对路径），与 `skillNamesInLayer` 扫描同一目录；没有时为 null。 */
+export async function skillDirInLayer(
+  workspace: string,
+  scope: WritableScope,
+  name: string,
+): Promise<string | null> {
+  const found = (await scanSkillDir(skillLayerRoot(workspace, scope), scope)).find(
+    (s) => s.name === name,
+  )
+  return found?.dir ?? null
+}

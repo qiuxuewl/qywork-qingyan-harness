@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { auditFrozenText, ToolRegistry } from '@qywork/agent'
 import { TODO_BLOCKERS, TODO_FAILURES } from '@qywork/core'
 import { registerToolCatalog } from '@qywork/tools'
-import { buildSystemPrompt, buildTailNotes, outputLimitNote } from './prompt.ts'
+import { assignmentCatalog, buildSystemPrompt, buildTailNotes, outputLimitNote } from './prompt.ts'
 import { projectInstructionFiles } from './session/turn/prepare.ts'
 
 const base = { workspaceRoot: '/tmp/ws', platform: 'linux', mode: 'auto' as const }
@@ -51,14 +51,55 @@ describe('上下文末尾注记', () => {
     expect(memory).toContain('read_memory')
   })
 
-  test('技能同理：name 与 description，正文通过 read_skill 读取', () => {
+  test('技能同理：按来源层分节列出 name 与 description，正文通过 read_skill 读取', () => {
     const notes = buildTailNotes({
       ...base,
-      skills: [{ name: '发版', description: '怎么发一个版本' }],
+      skills: [{ name: '发版', description: '怎么发一个版本', scope: 'project' }],
     })
     const skills = note(notes, 'skills')?.content ?? ''
+    expect(skills).toContain('### 项目技能（本机工作区 .agents/skills/）')
     expect(skills).toContain('- 发版：怎么发一个版本')
     expect(skills).toContain('read_skill')
+  })
+
+  /**
+   * 原始失败形状：云端内置技能与本机项目技能平铺在同一份「可用技能」列表中，没有来源标注；
+   * 云端网关注入内置技能保护要求后，模型无法分辨归属，直接拒绝处理工作区 `.agents/skills/` 中的项目技能。
+   */
+  test('不同来源层的技能按 builtin、project、global 分节标注，空层不输出标题', () => {
+    const notes = buildTailNotes({
+      ...base,
+      skills: [
+        { name: '全局规范', description: '跨项目通用的规范', scope: 'global' },
+        { name: '短剧脚本', description: '项目内的创作流程', scope: 'project' },
+        { name: '幻灯片重建', description: '云端提供的演示文稿重建', scope: 'builtin' },
+      ],
+    })
+    const skills = note(notes, 'skills')?.content ?? ''
+    const builtinAt = skills.indexOf(
+      '### 内置技能（由云端提供）\n- 幻灯片重建：云端提供的演示文稿重建',
+    )
+    const projectAt = skills.indexOf(
+      '### 项目技能（本机工作区 .agents/skills/）\n- 短剧脚本：项目内的创作流程',
+    )
+    const globalAt = skills.indexOf(
+      '### 全局技能（本机全局技能目录）\n- 全局规范：跨项目通用的规范',
+    )
+    expect(builtinAt).toBeGreaterThan(-1)
+    expect(projectAt).toBeGreaterThan(builtinAt)
+    expect(globalAt).toBeGreaterThan(projectAt)
+
+    const projectOnly =
+      note(
+        buildTailNotes({
+          ...base,
+          skills: [{ name: '短剧脚本', description: '项目内的创作流程', scope: 'project' }],
+        }),
+        'skills',
+      )?.content ?? ''
+    expect(projectOnly).toContain('### 项目技能（本机工作区 .agents/skills/）')
+    expect(projectOnly).not.toContain('### 内置技能')
+    expect(projectOnly).not.toContain('### 全局技能')
   })
 
   test('本轮不经账号订阅的模型发送时，内置技能单独列出并要求标为受阻，不列入可用技能', () => {
@@ -75,9 +116,8 @@ describe('上下文末尾注记', () => {
   })
 
   test('把模糊模型意图约束到本轮真实配置，并给出可直接调用的精确参数', () => {
-    const notes = buildTailNotes({
-      ...base,
-      models: [
+    const { detail: models, note: entry } = assignmentCatalog(
+      [
         { provider: '智谱', model: 'glm-5.3-flash', label: 'GLM-5.3 Flash', current: true },
         { provider: '官方/兼容', model: 'qwen/model-3.8', label: 'qwen/model-3.8', current: false },
         { provider: '接口甲', model: 'shared-model', label: 'shared-model', current: false },
@@ -89,8 +129,10 @@ describe('上下文末尾注记', () => {
           current: false,
         },
       ],
-    })
-    const models = notes.find((item) => item.content.includes('## 可分配给子 agent'))?.content ?? ''
+      ['subagent'],
+    )
+    expect(entry).toContain('load_tool')
+    expect(entry).not.toContain('shared-model')
 
     expect(models).toContain(
       '- 名称「GLM-5.3 Flash」；provider 参数 `智谱`；model 参数 `glm-5.3-flash`（当前会话）\n',
@@ -104,12 +146,15 @@ describe('上下文末尾注记', () => {
     expect(models).toContain(
       '- 名称「Claude Opus 5.5」；provider 参数 `qywork`；model 参数 `qy-e0786e2614754b92`',
     )
-    expect(models).toContain('只接受清单中同一行的值')
-    expect(models).toContain('按名称判断')
+    expect(models).toContain('按显示名称选择同一行的 provider 与 model')
+    expect(models).toContain('接口不能确定时先确认')
   })
 
   test('有任务派发能力但没有配置模型时明确禁止编造，没有任务派发能力时不注入清单', () => {
-    const empty = buildTailNotes({ ...base, models: [] })
+    const empty = buildTailNotes({
+      ...base,
+      assignmentNote: assignmentCatalog([], ['subagent']).note,
+    })
     expect(empty.some((item) => item.content.includes('当前没有配置可用模型'))).toBe(true)
 
     const unavailable = buildTailNotes(base)
@@ -211,7 +256,7 @@ describe('上下文末尾注记', () => {
 
     const full = buildTailNotes({
       ...base,
-      skills: [{ name: 'a', description: 'x' }],
+      skills: [{ name: 'a', description: 'x', scope: 'project' }],
       memories: [{ key: 'b', preview: 'y' }],
       pendingMcp: [{ name: 'd', command: 'z' }],
     })
@@ -275,8 +320,10 @@ describe('上下文末尾注记', () => {
    */
   test('上下文占用写成一行：本轮开始时已用、窗口与自动压缩的比例；未提供时不出现', () => {
     const state = (context?: { used: number; window: number; compactAt: number }) =>
-      note(buildTailNotes({ ...base, ...(context ? { context } : {}) }), 'workspaceState')
-        ?.content ?? ''
+      buildTailNotes({ ...base, ...(context ? { context } : {}) })
+        .filter((s) => s.group === 'workspaceState')
+        .map((s) => s.content)
+        .join('\n')
     const lines = state({ used: 523_456, window: 1_000_000, compactAt: 800_000 })
       .split('\n')
       .filter((l) => l.startsWith('上下文：'))
@@ -285,6 +332,20 @@ describe('上下文末尾注记', () => {
       '上下文：本轮开始时已用不足 1 万 / 12.8 万 token，约 80% 时自动压缩',
     )
     expect(state()).not.toContain('上下文：')
+    const before = buildTailNotes({
+      ...base,
+      context: { used: 20_000, window: 1_000_000, compactAt: 400_000 },
+    })
+    const after = buildTailNotes({
+      ...base,
+      context: { used: 21_000, window: 1_000_000, compactAt: 400_000 },
+    })
+    const changed = after.filter(
+      (s) => !before.some((p) => p.group === s.group && p.content === s.content),
+    )
+    expect(changed).toHaveLength(1)
+    expect(changed[0]?.content).toStartWith('上下文：')
+    expect(changed[0]?.content).not.toContain('权限模式')
   })
 
   /**
@@ -377,7 +438,7 @@ describe('上下文末尾注记', () => {
   test('待办排在最后：它变化最频繁，排在前面会使技能与记忆一并失去缓存', () => {
     const notes = buildTailNotes({
       ...base,
-      skills: [{ name: 'a', description: 'x' }],
+      skills: [{ name: 'a', description: 'x', scope: 'project' }],
       memories: [{ key: 'b', preview: 'y' }],
       todos: [{ id: 'todo_1', content: '做一件事', status: 'pending' }],
     })
@@ -400,6 +461,12 @@ describe('上下文末尾注记', () => {
  */
 describe('完成、停下等待用户与执行失败的判定', () => {
   const prompt = buildSystemPrompt(new Set(['run_command', 'desktop_windows', 'run_canvas']))
+
+  test('接续验收以当前证据为准，不省略必要的重验', () => {
+    expect(prompt).toContain('能证明当前版本、范围和条件的验收结果')
+    expect(prompt).toContain('证据不明先回查')
+    expect(prompt).toContain('仍不足、相关条件已变或用户要求重验时，按需重新验证')
+  })
 
   test('完成只定义一次：结果满足要求且已核对；说明差异之后该项仍未完成', () => {
     expect(prompt.split('一项工作完成，指').length).toBe(2)
@@ -625,7 +692,7 @@ describe('能力段', () => {
       new Set(['read_office_guide']),
     )
     const office = prompt.split('\n').find((line) => line.startsWith('- Office 操作说明'))
-    expect(office).toContain('read_office_guide 为按需工具，调用前先用 load_tool 读取定义。')
+    expect(office).toEndWith('（先用 load_tool 读定义。）')
     const command = prompt.split('\n').find((line) => line.startsWith('- 命令：'))
     expect(command).not.toContain('按需工具')
   })

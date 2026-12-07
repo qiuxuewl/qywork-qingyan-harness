@@ -150,10 +150,12 @@ test('手动压缩的记录带压缩后占用、两条边界与修订号，取�
     const summaryCut = manifest.summaries.at(-1)?.through ?? null
     expect(summaryCut).not.toBeNull()
     const [step] = listConversationHistoryPage(store, cv.id, { limit: 10 }).steps
+    expect(manifest.recentDialogueKeys).toHaveLength(2)
     expect(step?.payload).toEqual({
       kind: 'compaction',
       phase: 'done',
       manifestRevision: manifest.revision,
+      recentDialogueKeys: manifest.recentDialogueKeys!,
       compactedMessages: manifest.compactedMessageCount,
       summarized: true,
       trigger: 'manual',
@@ -228,6 +230,50 @@ test('压缩比例不合法时手动压缩以配置错误结束：错误码为 i
   } finally {
     store.close()
     await provider.stop(true)
+  }
+})
+
+test('闲时压缩触发阈值不合法时自动压缩以配置错误结束：错误码为 invalid_request，不写入 run', async () => {
+  const store = new Store({ path: ':memory:' })
+  try {
+    const ws = upsertWorkspace(store, resolve('.tmp/compaction-invalid-idle'), 'invalid-idle')
+    const cv = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'diagnostic-model',
+    })
+    const events: AgentEvent[] = []
+    await compactConversation(
+      cv.id,
+      {
+        store,
+        runs: occupancy(),
+        config: {
+          providers: {
+            p: {
+              kind: 'openai_chat_completions',
+              apiKey: 'test',
+              baseUrl: 'http://127.0.0.1:9/v1',
+              models: { 'diagnostic-model': {} },
+            },
+          },
+          idleCompactionMinTokens: 125_000,
+        },
+        bus: { publish: (ev: AgentEvent) => events.push(ev) },
+      } as unknown as CommandDeps,
+      { trigger: 'automatic' },
+    )
+    expect(events).toEqual([
+      {
+        type: 'run.error',
+        runId: '' as RunId,
+        code: 'invalid_request',
+        message: expect.stringContaining('idleCompactionMinTokens'),
+      },
+    ])
+    expect(listConversationHistoryPage(store, cv.id, { limit: 10 }).runs).toEqual([])
+  } finally {
+    store.close()
   }
 })
 

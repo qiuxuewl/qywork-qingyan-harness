@@ -17,18 +17,83 @@ import {
   BrowserPort,
   DesktopPort,
   McpConfigPort,
+  makeLoadToolTool,
   normalizeAdditionalDirectories,
   registerBuiltinTools,
 } from '@qywork/tools'
 import { listMediaModels } from './config.ts'
 import { releaseExtensions } from './extensions.ts'
+import { instructionsPrompt, readInstructions } from './instructions/files.ts'
 import { makeMcpConfigPort } from './mcp-config-store.ts'
+import { buildSystemPrompt } from './prompt.ts'
 import { driveLoop } from './session/turn/drive.ts'
 import { buildRunHistory } from './session/turn/history.ts'
 import { openRun } from './session/turn/open-run.ts'
 import { prepareTurn } from './session/turn/prepare.ts'
 import { closeRun, recordFailure } from './session/turn/settle.ts'
 import type { AskOptions, SessionOptions, SessionState } from './session/types.ts'
+
+/**
+ * 按会话配置与角色白名单注册内置工具，供 `Session` 与上下文面板重估共用，避免两处工具清单漂移。
+ */
+export function registerSessionBuiltinTools(
+  registry: ToolRegistry,
+  ports: Ports,
+  opts: {
+    config: SessionOptions['config']
+    allowedTools?: readonly string[]
+    member?: boolean
+  },
+): void {
+  // 画布与生成共用一个开关（`mediaEnabled`），缺省时按启用处理，与设置页显示值使用同一判据。
+  const mediaOn = opts.config.mediaEnabled !== false
+  const builtin = {
+    // 生成工具按已配置模型的类别注册；与其他内置工具规则相同，角色的 allowedTools 指定工具时按指定的工具过滤。
+    media: mediaOn ? [...new Set(listMediaModels(opts.config).map((m) => m.output))] : null,
+    member: opts.member === true,
+  }
+  if (opts.allowedTools === undefined) {
+    registerBuiltinTools(registry, ports, builtin)
+    return
+  }
+  // 先注册到临时表再筛选：内置工具集合由 registerBuiltinTools 私有维护，
+  // 在此处另行复制一份工具名列表必然与之不一致。
+  const all = new ToolRegistry()
+  registerBuiltinTools(all, ports, builtin)
+  const allow = new Set(opts.allowedTools)
+  for (const spec of all.list()) {
+    // 角色列出的工具预期可以直接调用，一律以完整定义注册，不按需。
+    if (!allow.has(spec.name)) continue
+    const { deferred: _deferred, ...full } = spec
+    registry.register(spec.name === 'load_tool' ? makeLoadToolTool(registry) : full)
+  }
+}
+
+/**
+ * 按已注册工具表、模型输出上限说明、用户提示词与角色补充指令拼装系统提示词，`makeLoop` 与面板重估共用。
+ *
+ * 用户提示词排在内置三层之后、角色之前：内置前缀逐字节不变，角色仍是最后一段。
+ * `custom` 是 `instructionsPrompt` 的结果；调用方已读取过提示词文件时传入同一份，未传入时在此读取。
+ */
+export function buildSessionSystemPrompt(
+  registry: ToolRegistry,
+  spec: { outputLimitNote?: boolean; maxOutputTokens: number | null },
+  extraSystem?: string,
+  custom: string = instructionsPrompt(readInstructions()),
+): string {
+  const specs = registry.list()
+  const base = buildSystemPrompt(
+    new Set(specs.map((s) => s.name)),
+    spec.outputLimitNote && spec.maxOutputTokens ? spec.maxOutputTokens : undefined,
+    new Set(specs.filter((s) => s.deferred).map((s) => s.name)),
+  )
+  const prefix = custom ? `${base}\n\n${custom}` : base
+  return extraSystem ? `${prefix}\n\n## 角色\n\n${extraSystem}` : prefix
+}
+
+export function workspaceSessionPorts(workspaceRoot: string, ports = new Ports()): Ports {
+  return ports.with([provide(McpConfigPort, makeMcpConfigPort(workspaceRoot))])
+}
 
 export class Session {
   /** 会话级状态，各职责文件与本轮各阶段读写同一份。 */
@@ -37,9 +102,7 @@ export class Session {
   constructor(opts: SessionOptions) {
     const registry = new ToolRegistry()
     const extraDirs = normalizeAdditionalDirectories(opts.config.additionalDirectories).dirs
-    const ports = (opts.ports ?? new Ports()).with([
-      provide(McpConfigPort, makeMcpConfigPort(opts.workspaceRoot)),
-    ])
+    const ports = workspaceSessionPorts(opts.workspaceRoot, opts.ports)
 
     /*
      * 用户按下停止时立即撤销浏览器控制，不等待本轮收尾。
@@ -74,28 +137,11 @@ export class Session {
       { once: true },
     )
 
-    // 画布与生成共用一个开关（`mediaEnabled`），缺省时按启用处理，与设置页显示值使用同一判据。
-    const mediaOn = opts.config.mediaEnabled !== false
-    const builtin = {
-      // 生成工具按已配置模型的类别注册；与其他内置工具规则相同，角色的 allowedTools 指定工具时按指定的工具过滤。
-      media: mediaOn ? [...new Set(listMediaModels(opts.config).map((m) => m.output))] : null,
-      member: opts.member === true,
-    }
-    if (opts.allowedTools === undefined) {
-      registerBuiltinTools(registry, ports, builtin)
-    } else {
-      // 先注册到临时表再筛选：内置工具集合由 registerBuiltinTools 私有维护，
-      // 在此处另行复制一份工具名列表必然与之不一致。
-      const all = new ToolRegistry()
-      registerBuiltinTools(all, ports, builtin)
-      const allow = new Set(opts.allowedTools)
-      for (const spec of all.list()) {
-        // 角色列出的工具预期可以直接调用，一律以完整定义注册，不按需。
-        if (!allow.has(spec.name)) continue
-        const { deferred: _deferred, ...full } = spec
-        registry.register(full)
-      }
-    }
+    registerSessionBuiltinTools(registry, ports, {
+      config: opts.config,
+      ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
+      ...(opts.member !== undefined ? { member: opts.member } : {}),
+    })
     const ws = upsertWorkspace(opts.store, opts.workspaceRoot, basename(opts.workspaceRoot))
     this.state = {
       opts,

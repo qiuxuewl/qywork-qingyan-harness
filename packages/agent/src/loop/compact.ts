@@ -1,20 +1,13 @@
-/**
- * run 内压缩的三个调用点：发送前按占用触发、执行工具之前按占用或上一次决策的部分投递触发，
- * 以及 provider 容量拒绝后压缩一次再重发。
- *
- * 三处调用同一个 `CompactionPort.run()`、写入同一份 manifest、使用同一条落库路径，
- * 它们是调用点，不是三个权威。
- */
+/** 轮内压缩按配置阈值判定；工具投递额度不触发历史压缩。 */
 
 import type { ProviderError } from '@qywork/ai'
-import { estimateMessages, estimateRequest } from '@qywork/ai'
+import { estimateMessages } from '@qywork/ai'
 import type { AgentEvent, CompactionStage } from '@qywork/core'
 import { envelopeHeadTokens, log } from '@qywork/core'
 import { compactionRecordOf } from '../compaction.ts'
-import { batchCapped } from '../delivery.ts'
 import { drainUntil } from '../event-queue.ts'
 import { markCompacted } from '../registry.ts'
-import { breakdownOf, envelopeHashOf, softLimit } from './request.ts'
+import { breakdownOf, envelopeHashOf, measureRequest, softLimit } from './request.ts'
 import { type LoopHost, type RunState, type TurnState, untilAborted } from './run-state.ts'
 
 /** 先写会话记录再发送进度，刷新与实时事件读取同一份状态。 */
@@ -53,8 +46,7 @@ export async function* compactBeforeSend(
   // 摘要请求占用本轮的编号，主请求顺延。
   const done = yield* compactOverSoftLimit(host, run, turn, {
     occupancy: run.occupancyOf(turn.req),
-    estimated: estimateRequest(turn.req, run.density),
-    capped: false,
+    estimated: measureRequest(turn.req, run.adapter.spec, run.density),
     summaryTurn: run.requestTurn,
     latestUnitSeen: false,
   })
@@ -62,19 +54,7 @@ export async function* compactBeforeSend(
 }
 
 /**
- * 执行工具之前的检查点：占用超过软阈值，或上一次决策的投递触及单次上限（`batchCapped`）时先压缩一次。
- * 返回当前的占用读数与估算折算比，投递额度按这两个数值开立；
- * 返回 `interrupted` 时 `run.stopReason` 已置为 `user_interrupt`。
- *
- * 折算比是整份请求的本地估算与 provider 真值之比，只缩小不放大（上限为 1）：它是平均值，
- * 单段结果的比值可能低得多。按放大后的比值开立额度时，一次完整读取 62 万字的生僻字文件，
- * 下一次请求的真值为 101.7 万，超出 1M 窗口（实测）。
- *
- * 触及上限的决策投递的是一段部分投递，模型随后续读：下一次决策开始前必须先收纳该段，否则余量只够
- * 容纳一小段，续读段大小交替变化。不要改为「软阈值以下的余量不足一份尾部保留量即压缩」：常规任务在占用
- * 约为窗口的 55% 时较早的工具结果即被收纳，每次收纳使收纳点之后的前缀缓存失效。
- * 软阈值以下时端口只执行回收量足够大的收纳、不摘要，无法回收时不做改动，本次决策按剩余余量投递。
- * 本次响应的输出使占用超过软阈值时照常压缩：不压缩时本次决策的额度为 0。
+ * 执行工具之前按同一条阈值线检查；达到单次投递上限只限制本批工具返回量。
  *
  * **必须在打开第一条工具记录之前调用。** 压缩记录占用一个 step 序号，位于同一批次的工具记录之间时，
  * `runtime/transcript.ts` 的 `stepsToUnits` 只收集连续的同批次记录，本次决策会被拆分为两个单元：
@@ -90,7 +70,7 @@ export async function* compactBeforeTools(
   turn: TurnState,
 ): AsyncGenerator<AgentEvent, { occupancy: number; scale: number } | 'interrupted', unknown> {
   const estimated =
-    estimateRequest(turn.req, run.density) +
+    measureRequest(turn.req, run.adapter.spec, run.density) +
     estimateMessages(run.transcript.slice(turn.unitStart), run.density)
   const occupancy = run.meter(estimated).tokens
   const scale = occupancy > 0 ? Math.min(1, estimated / occupancy) : 1
@@ -101,14 +81,13 @@ export async function* compactBeforeTools(
   const done = yield* compactOverSoftLimit(host, run, turn, {
     occupancy,
     estimated,
-    capped: batchCapped(run.ctx.state),
     summaryTurn: run.requestTurn + 1,
     latestUnitSeen: true,
   })
   if (done === 'interrupted') return 'interrupted'
   if (done === 'unchanged') return { occupancy, scale }
   // 新投影仍沿用 manifest 的估算基准，投递额度与发送前的读数保持一致。
-  const compactedEstimate = estimateRequest(turn.req, run.density)
+  const compactedEstimate = measureRequest(turn.req, run.adapter.spec, run.density)
   const compactedOccupancy = run.meter(compactedEstimate).tokens
   return {
     occupancy: compactedOccupancy,
@@ -117,11 +96,7 @@ export async function* compactBeforeTools(
 }
 
 /**
- * 占用超过软阈值，或 `capped`（上一次决策的投递触及单次上限）时压缩一次。
- *
- * 占用未超过软阈值时端口只收纳或跳过、不调用模型（`CompactionRunInput.occupancy` 的约定），
- * 因此不发送开始事件；此时的跳过也不写入记录、不发送事件：没有任何改动，也没有需要告知用户的状态。
- * 超过软阈值时照常发送开始事件，跳过必须写入记录：它表示上下文仍在软阈值以上。
+ * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -130,7 +105,6 @@ async function* compactOverSoftLimit(
   at: {
     occupancy: number
     estimated: number
-    capped: boolean
     summaryTurn: number
     latestUnitSeen: boolean
   },
@@ -138,17 +112,15 @@ async function* compactOverSoftLimit(
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
-  const overLine = occupancy > limit
-  if (!overLine && !at.capped) return 'unchanged'
+  if (occupancy < limit) return 'unchanged'
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
     occupancy,
     softLimit: limit,
-    capped: at.capped,
   })
   const stepSeq = run.nextSeq()
-  if (overLine) yield compactionProgress(run, stepSeq, 'preparing')
+  yield compactionProgress(run, stepSeq, 'preparing')
   // 摘要请求按当前轮次记账，等待期间持续发送进度。
   const trace = host.summaryTrace(run, at.summaryTurn)
   const outcome = yield* drainUntil(
@@ -166,9 +138,12 @@ async function* compactOverSoftLimit(
         measure: (project) => host.measure(run, project),
         contextWindow: adapter.spec.contextWindow,
         compactPercent: run.threshold.compactPercent,
+        ...(run.threshold.economicSoftCapTokens !== undefined
+          ? { economicSoftCapTokens: run.threshold.economicSoftCapTokens }
+          : {}),
         density,
         onProgress: (stage) => {
-          if (overLine && !input.signal.aborted) {
+          if (!input.signal.aborted) {
             run.emitQueue.push(compactionProgress(run, stepSeq, stage))
           }
         },
@@ -225,14 +200,13 @@ async function* compactOverSoftLimit(
     run.contextEstimate = outcome.manifest.contextAfter
     // 压缩修改的是投影，必须重新装配：发送旧请求会使本次压缩无效。
     turn.req = host.buildRequest(run)
-    turn.breakdown = breakdownOf(turn.req, density)
+    turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
     return 'compacted'
   } else {
     // 无法压缩不是致命错误：照常发送，由 provider 判定。
     // **skipped 与 failed 分开报告**：「没有可压缩的内容」不是失败，
     // 将其记为压缩失败会报告一个并不存在的故障。
     const phase = outcome.status === 'skipped' ? 'skipped' : 'failed'
-    if (phase === 'skipped' && !overLine) return 'unchanged'
     persist.recordCompaction(input.runId, stepSeq, {
       trigger: 'automatic',
       occupancy,
@@ -317,7 +291,7 @@ export async function* recoverFromOverflow(
   run.contextEstimate = undefined
   // 压缩前后用**同一口径**估算请求本身。判据不是「压缩返回成功」：
   // 收纳段可能已经落库，却未减少任何 token。
-  const sizeBefore = estimateRequest(turn.req, density)
+  const sizeBefore = measureRequest(turn.req, adapter.spec, density)
   const stepSeq = run.nextSeq()
   yield compactionProgress(run, stepSeq, 'preparing')
   /*
@@ -332,7 +306,7 @@ export async function* recoverFromOverflow(
       host.compaction.run({
         signal: input.signal,
         trace,
-        trigger: 'automatic',
+        trigger: 'recovery',
         model: adapter.spec.id,
         // 被拒的那次请求中的最后一批结果尚未送达模型。
         latestUnitSeen: false,
@@ -342,6 +316,9 @@ export async function* recoverFromOverflow(
         measure: (project) => host.measure(run, project),
         contextWindow: adapter.spec.contextWindow,
         compactPercent: run.threshold.compactPercent,
+        ...(run.threshold.economicSoftCapTokens !== undefined
+          ? { economicSoftCapTokens: run.threshold.economicSoftCapTokens }
+          : {}),
         density,
         onProgress: (stage) => {
           if (!input.signal.aborted) run.emitQueue.push(compactionProgress(run, stepSeq, stage))
@@ -364,7 +341,7 @@ export async function* recoverFromOverflow(
   }
   if (outcome.status === 'compacted') {
     const rebuilt = host.buildRequest(run)
-    if (estimateRequest(rebuilt, density) < sizeBefore) {
+    if (measureRequest(rebuilt, adapter.spec, density) < sizeBefore) {
       markCompacted(run.ctx.state)
       persist.recordCompaction(input.runId, stepSeq, {
         trigger: 'overflow',
@@ -418,4 +395,106 @@ export async function* recoverFromOverflow(
   yield { type: 'compaction', runId: input.runId, stepSeq, phase, reasonCode }
   attempt.recordDecision('context_compaction_failed')
   throw err
+}
+
+/**
+ * ── 上游输入骤降（会话历史未完整送达）：自动压缩一次再重发 ──
+ *
+ * 与 `recoverFromOverflow` 共用同一条 `CompactionPort.run()` 与落库路径，每轮限恢复一次。
+ * 只有压缩后请求体估算确实变小时才重发；无法压缩或未缩小时返回 `'failed'`，
+ * 由主循环照常以 `provider_error` 停止，避免无限循环与无意义重发。
+ */
+export async function* recoverFromDroppedInput(
+  host: LoopHost,
+  run: RunState,
+  turn: TurnState,
+): AsyncGenerator<AgentEvent, 'recovered' | 'failed' | 'interrupted', unknown> {
+  const { adapter, input, persist, density, transcript } = run
+  run.droppedInputRecovered = true
+  const sizeBefore = measureRequest(turn.req, adapter.spec, density)
+  const occupancy = run.occupancyOf(turn.req)
+  const stepSeq = run.nextSeq()
+  yield compactionProgress(run, stepSeq, 'preparing')
+  const trace = host.summaryTrace(run, run.requestTurn + 1)
+  const outcome = yield* drainUntil(
+    run.emitQueue,
+    untilAborted(
+      input.signal,
+      host.compaction.run({
+        signal: input.signal,
+        trace,
+        trigger: 'recovery',
+        model: adapter.spec.id,
+        // 上游未完整处理历史，最近一批结果视作尚未完整送达模型。
+        latestUnitSeen: false,
+        occupancy,
+        estimatedOccupancy: sizeBefore,
+        measure: (project) => host.measure(run, project),
+        contextWindow: adapter.spec.contextWindow,
+        compactPercent: run.threshold.compactPercent,
+        density,
+        onProgress: (stage) => {
+          if (!input.signal.aborted) run.emitQueue.push(compactionProgress(run, stepSeq, stage))
+        },
+      }),
+    ),
+  )
+  if (trace.opened) {
+    // 本次主请求已结算，重发由外层循环进入下一轮；此处只计入摘要请求。
+    run.requestTurn += trace.opened
+    run.turnIndex += trace.opened
+    if (trace.merged) {
+      yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
+    }
+  }
+  if (outcome.status === 'aborted') {
+    run.stopReason = 'user_interrupt'
+    return 'interrupted'
+  }
+  if (outcome.status === 'compacted') {
+    const rebuilt = host.buildRequest(run)
+    if (measureRequest(rebuilt, adapter.spec, density) < sizeBefore) {
+      markCompacted(run.ctx.state)
+      persist.recordCompaction(input.runId, stepSeq, {
+        trigger: 'automatic',
+        occupancy,
+        estimatedOccupancy: sizeBefore,
+        contextWindow: adapter.spec.contextWindow,
+        ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+        phase: 'done',
+        ...compactionRecordOf(outcome.manifest),
+        summarized: outcome.summarized,
+        ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
+      })
+      yield {
+        type: 'compaction',
+        runId: input.runId,
+        stepSeq,
+        phase: 'done',
+        manifest: outcome.manifest,
+        summarized: outcome.summarized,
+        ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
+      }
+      run.compactedAt = transcript.length
+      run.anchor = null
+      run.contextEstimate = outcome.manifest.contextAfter
+      return 'recovered'
+    }
+  }
+  const phase = outcome.status === 'skipped' ? 'skipped' : 'failed'
+  const reasonCode = outcome.status === 'compacted' ? 'no_reduction' : outcome.reasonCode
+  persist.recordCompaction(input.runId, stepSeq, {
+    trigger: 'automatic',
+    occupancy,
+    estimatedOccupancy: sizeBefore,
+    contextWindow: adapter.spec.contextWindow,
+    ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+    phase,
+    ...(outcome.status === 'compacted'
+      ? compactionRecordOf(outcome.manifest)
+      : { manifestRevision: 0, compactedMessages: 0 }),
+    reasonCode,
+  })
+  yield { type: 'compaction', runId: input.runId, stepSeq, phase, reasonCode }
+  return 'failed'
 }

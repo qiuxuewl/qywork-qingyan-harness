@@ -6,6 +6,7 @@ import type {
   ChatRequest,
   ContentBlock,
   LlmAdapter,
+  PreviousWirePrefix,
   TokenDensity,
   WireMessage,
   WireToolCall,
@@ -114,7 +115,7 @@ export interface CompactionRunInput {
    * 自动触发允许只收纳、不摘要；手动触发表示用户明确要求生成压缩投影。
    * 两者使用同一个端口与同一份 manifest，只在边界选择与是否必须尝试摘要上不同。
    */
-  trigger: 'automatic' | 'manual'
+  trigger: 'automatic' | 'idle' | 'recovery' | 'manual'
   /** 当前主模型 id；与压缩后的面板快照绑定，更换模型后不得继续沿用。 */
   model: string
   /**
@@ -128,8 +129,7 @@ export interface CompactionRunInput {
   /**
    * 当前占用读数，必须与触发判定使用同一口径：两处分别计算会产生两套数值。
    *
-   * 自动触发且未超过软阈值时，端口只收纳（回收量足够大时）或跳过，不调用摘要器：
-   * loop 据此决定是否发出压缩开始事件。
+   * 闲时与已确认的输入异常不由正常占用阈值触发；三者在选界后按同一历史预算验收。
    */
   occupancy: number
   /**
@@ -155,6 +155,10 @@ export interface CompactionRunInput {
   contextWindow: number
   /** 窗口所在档已解析的触发比例，与触发判定使用同一个值（轮内取 `RunInput.compactPercent`）。 */
   compactPercent: number
+  /** 闲时压缩的触发阈值（token）；仅 `trigger === 'idle'` 时生效，缺省为 `IDLE_COMPACTION_MIN_TOKENS_DEFAULT`。 */
+  idleMinTokens?: number
+  /** 用户未显式配置该档比例时的默认经济软上限，与 `RunInput.economicSoftCapTokens` 同源。 */
+  economicSoftCapTokens?: number | null
   /**
    * 会话主模型的估算密度，与 `estimatedOccupancy` 使用的相同。
    *
@@ -295,10 +299,11 @@ export interface LoopPersistence {
       occupancy?: number
       estimatedOccupancy?: number
       contextWindow?: number
-      /** 以下三项由 `compactionRecordOf` 取自端口返回的 manifest，含义见 `core` 的 `StepPayload`。 */
+      /** 由 `compactionRecordOf` 取自同一份 manifest，重建请求时不重新选择近期消息。 */
       occupancyAfter?: number
       summaryCut?: CompactionCut | null
       condenseCut?: CompactionCut | null
+      recentDialogueKeys?: string[]
     },
   ): void
   /**
@@ -373,6 +378,10 @@ export interface LoopPersistence {
     errorMessage?: string | null,
     /** 该回执是否作为占用锚点，由主请求的收尾（`settleResponse`）判定；其余调用不传，记为否。 */
     anchored?: boolean,
+    /** 已判定输入未完整送达时，同一请求生成的正文与思考不再用于历史回放。 */
+    discardOutput?: boolean,
+    /** 摘要请求正常结束后的完整摘要正文估算 token（不含思考）；其余请求不传或为 null。 */
+    summaryTextTokens?: number | null,
   ): void
   /** 失败现场与重试裁决。 */
   recordRequestDiagnostic(requestId: string, diagnostic: ProviderRequestDiagnostic): void
@@ -394,6 +403,8 @@ export interface RunInput {
    * 解析一次。触发判定、投递额度、压缩端口、请求行的 `compactAt` 与上下文事件都取这一个值，一轮之内不变。
    */
   compactPercent: number
+  /** 模型存在阶梯价且用户未显式配置该档比例时传入，不覆盖用户显式比例。 */
+  economicSoftCapTokens?: number | null
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
   /**
@@ -458,4 +469,6 @@ export interface RunInput {
    * 因此 run 内新增的内容无法被压缩，而占用增长的正是这部分内容。
    */
   userMessageId?: string
+  /** 本会话上一笔已发送主请求的协议前缀指纹，供跨 run 缓存诊断比对。 */
+  previousWirePrefix?: PreviousWirePrefix
 }

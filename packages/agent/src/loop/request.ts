@@ -8,6 +8,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type {
   ChatRequest,
   ContentBlock,
+  EstimationSpec,
   ImageSource,
   LlmAdapter,
   ReasoningReplay,
@@ -23,14 +24,16 @@ import {
   diagnosticEndpoint,
   estimateJson,
   estimateMessage,
+  estimateRequestForSpec,
   estimateSchemas,
+  estimateSchemasForSpec,
   estimateText,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
   videoOutOfRange,
 } from '@qywork/ai'
 import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@qywork/core'
-import { COMPACT_PERCENT_DEFAULT, COMPACT_TRIGGER_FLOOR, emptyBreakdown } from '@qywork/core'
+import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
 import type { SinkPort } from '../registry.ts'
@@ -63,17 +66,41 @@ export function requestConfiguration(
 export interface CompactThreshold {
   contextWindow: number
   compactPercent: number
+  /** 模型存在阶梯价且用户未显式配置该档比例时传入，用于约束默认触发线与投递预算。 */
+  economicSoftCapTokens?: number | null
+}
+
+/** 协议感知估算所需的模型规格子集：允许调用方覆写本轮动态密度（如禁用视频）。 */
+export type RequestSchemaSpec = Pick<EstimationSpec, 'provider' | 'chatToolSchema'>
+
+/** 按协议实际发送形态估算整份请求，复用动态密度。 */
+export function measureRequest(
+  req: ChatRequest,
+  spec: RequestSchemaSpec,
+  density: TokenDensity,
+): number {
+  return estimateRequestForSpec(req, { ...spec, density })
 }
 
 /**
- * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，不低于最低触发线；
- * 最低触发线不超过窗口乘以缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
+ * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，受可选默认经济软上限约束，
+ * 不低于最低触发线；最低触发线不超过窗口乘以所在档的缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
  */
-export function thresholdBasis({ contextWindow, compactPercent }: CompactThreshold): number {
-  return Math.max(
-    contextWindow * compactPercent,
-    Math.min(COMPACT_TRIGGER_FLOOR * 100, contextWindow * COMPACT_PERCENT_DEFAULT),
+export function thresholdBasis({
+  contextWindow,
+  compactPercent,
+  economicSoftCapTokens,
+}: CompactThreshold): number {
+  const floor = Math.min(
+    COMPACT_TRIGGER_FLOOR * 100,
+    contextWindow * compactTierOf(contextWindow).default,
   )
+  const raw = contextWindow * compactPercent
+  const capped =
+    economicSoftCapTokens != null && economicSoftCapTokens > 0
+      ? Math.min(raw, economicSoftCapTokens * 100)
+      : raw
+  return Math.max(capped, floor)
 }
 
 /**
@@ -344,7 +371,9 @@ function toolGroupOf(name: string): 'mcpTools' | 'systemTools' {
 export function envelopeItemsOf(
   req: Pick<ChatRequest, 'system' | 'tools'>,
   density: TokenDensity,
+  spec?: RequestSchemaSpec,
 ): EnvelopeItem[] {
+  const estSpec = spec ? { ...spec, density } : null
   return [
     {
       group: 'systemPrompt',
@@ -354,7 +383,7 @@ export function envelopeItemsOf(
     ...req.tools.map((t) => ({
       group: toolGroupOf(t.name),
       name: t.name,
-      tokens: estimateJson(t, density),
+      tokens: estSpec ? estimateSchemasForSpec([t], estSpec) : estimateJson(t, density),
     })),
   ]
 }
@@ -365,14 +394,23 @@ export function envelopeItemsOf(
  * 本函数只负责估算，不负责对账：各组之和等于总数由 `core` 的 `reconcileBreakdown`
  * 保证（固定类目保留实测值，差额归入消息类目）。不要在本函数中使各组之和凑齐总数。
  */
-export function breakdownOf(req: ChatRequest, density: TokenDensity): ContextBreakdown {
+export function breakdownOf(
+  req: ChatRequest,
+  density: TokenDensity,
+  spec?: RequestSchemaSpec,
+): ContextBreakdown {
   const out = emptyBreakdown()
   out.systemPrompt = req.system.reduce((n, b) => n + estimateText(b.text, density), 0)
 
   const mcp = req.tools.filter((t) => toolGroupOf(t.name) === 'mcpTools')
   const builtin = req.tools.filter((t) => toolGroupOf(t.name) === 'systemTools')
-  if (mcp.length) out.mcpTools = estimateSchemas(mcp, density)
-  if (builtin.length) out.systemTools = estimateSchemas(builtin, density)
+  const estSpec = spec ? { ...spec, density } : null
+  if (mcp.length)
+    out.mcpTools = estSpec ? estimateSchemasForSpec(mcp, estSpec) : estimateSchemas(mcp, density)
+  if (builtin.length)
+    out.systemTools = estSpec
+      ? estimateSchemasForSpec(builtin, estSpec)
+      : estimateSchemas(builtin, density)
 
   for (const m of req.messages) {
     // 按整条消息估算：正文 + tool call 参数 + 思考正文 + 协议开销。
@@ -806,6 +844,44 @@ export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
   return { ...m, content: texts.length ? [{ type: 'text', text: omitted }, ...texts] : omitted }
 }
 
+/** 只替换本次投影中重复的完整加载回执，不改变步骤原文。摘要和收纳后的信封不能作为版本依据。 */
+function projectLoadResults(messages: WireMessage[]): WireMessage[] {
+  const loads = new Set<string>()
+  let previous: string | undefined
+  return messages.map((m) => {
+    if (m.role !== 'tool') {
+      loads.clear()
+      for (const c of m.toolCalls ?? []) if (c.name === 'load_tool') loads.add(c.id)
+      return m
+    }
+    if (!m.toolCallId || !loads.has(m.toolCallId)) return m
+    const same = m.content === previous
+    previous = undefined
+    if (typeof m.content !== 'string' || !m.content.includes('"definitionVersion":')) return m
+
+    // 版本只用于核对完整性，不作为相等判据。没有版本的历史回执逐字保留。
+    let receipt: Record<string, unknown>
+    try {
+      receipt = JSON.parse(m.content)
+    } catch {
+      return m
+    }
+    if (receipt?.tool !== 'load_tool' || !receipt.result || typeof receipt.result !== 'object')
+      return m
+    const { definitionVersion, ...result } = receipt.result as Record<string, unknown>
+    if (typeof definitionVersion !== 'string') return m
+    const full =
+      receipt.status === 'success' &&
+      receipt.executed === true &&
+      !receipt.result_omitted &&
+      typeof receipt.summary === 'string' &&
+      Bun.hash(receipt.summary).toString(36) === definitionVersion
+    if (full) previous = m.content
+    const summary = full && same ? '完整定义与前文最近一次完整加载的结果相同。' : receipt.summary
+    return { ...m, content: JSON.stringify({ ...receipt, summary, result }) }
+  })
+}
+
 /** 装配请求消息的条件：本轮的媒体发送能力、推理回放规则（`reasoningReplay`）与信封指纹（`envelopeHashOf`）。 */
 export interface AssemblyRules {
   caps: InputMediaCapabilities
@@ -814,8 +890,7 @@ export interface AssemblyRules {
 }
 
 /**
- * 待发序列装配为请求中的消息：媒体换出（`evictedMedia` / `omitImages`）→ 压缩投影 `project` → 推理裁剪
- * （`replayReasoning`）。返回投影结果（省略量按它计算）与最终消息。
+ * 待发序列依次经过压缩投影、媒体换出、重复工具定义处理与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
  *
  * 发送的请求（`AgentLoop.buildRequest`）与压缩后的读数（`CompactionRunInput.measure`）都经由本函数。
  * 不要在压缩一侧另行估算投影：已缩小为缩略图的图片与不发送的推理会按原样计入，回收量偏高，
@@ -832,14 +907,15 @@ export function assembleMessages(
    * 不要改为「每一步只保留最后一批」：每换出一次图片，请求前缀就会变化，`replayReasoning` 随之剥离其后全部
    * 原生推理，模型失去查看图片时得出的判断，只能反复取回，实测因连续无进展而停止。
    */
-  const evicted = evictedMedia(raw, rules.caps)
+  const visible = project(raw)
+  const evicted = evictedMedia(visible, rules.caps)
   const scoped = evicted.size
-    ? raw.map((m, i) => {
+    ? visible.map((m, i) => {
         const level = evicted.get(i)
         return level ? omitImages(m, level) : m
       })
-    : raw
-  const projected = project(scoped)
+    : visible
+  const projected = projectLoadResults(scoped)
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }
 }
 

@@ -83,6 +83,7 @@ export interface MessageRow {
 }
 
 export interface RunRow {
+  inherited: number
   id: RunId
   conversation_id: ConversationId
   workspace_id: WorkspaceId
@@ -164,6 +165,8 @@ export interface ProviderRequestRow {
   provider_cache_write_tokens: number | null
   /** 其中按 1 小时档写入的部分；上游未回报分档为 NULL。 */
   provider_cache_write_1h_tokens: number | null
+  /** 摘要请求正常结束后的完整摘要正文估算 token（不含思考）；其余请求为 NULL。 */
+  summary_text_tokens: number | null
   sent_categories: string
   omitted_categories: string
   finish_reason: string
@@ -300,6 +303,7 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'dispatch_node_id',
     'media_usage',
     'provider',
+    'inherited',
   ],
   steps: [
     'id',
@@ -334,6 +338,7 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'provider_output_tokens',
     'provider_cache_write_tokens',
     'provider_cache_write_1h_tokens',
+    'summary_text_tokens',
     'provider_cached_tokens',
     'sent_categories',
     'omitted_categories',

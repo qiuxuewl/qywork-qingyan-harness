@@ -78,6 +78,8 @@ export {
 export { FileReadPort } from './files/port.ts'
 // 附件说明按读取工具的投递格式写出估算大小，两处共用同一个函数
 export { readTokens } from './files/read-size.ts'
+// 文件内容版本哈希：与 read_file / edit_file / read_office 写入 file_reads 的口径一致，供同模型父子交接核对
+export { fileVersionHash } from './files.ts'
 export { fontRoots, userFontDir } from './fonts/roots.ts'
 export { type MediaCall, type MediaCallResult, MediaPort } from './generate/port.ts'
 // 生成工具按类别查询：runtime 据此判断本轮快照是否列出该类别的模型。
@@ -184,6 +186,7 @@ export { SchedulePort } from './schedules/port.ts'
 // 作用域：runtime 与 server 按同一规则计算三层的根目录
 export {
   AGENTS_DIR,
+  SCOPE_ORDER,
   type Scope,
   type ScopedItem,
   type ScopeRoots,
@@ -222,12 +225,14 @@ export {
   scanSkills,
 } from './skills.ts'
 export { SquarePort } from './square/port.ts'
+export { AssignableModelsPort } from './subagent.ts'
 export { TodoBroadcast } from './todos/port.ts'
 // 外部工具按总量分档：runtime/session/extension-tools.ts 计量一次，决定全部常驻还是全部按需
 export {
   deferExternal,
   EXTERNAL_SCHEMA_BUDGET_TOKENS,
   externalSchemaTokens,
+  makeLoadToolTool,
 } from './tool-pool.ts'
 // 联网搜索：runtime 按配置列出可用来源，经同一个选择器搜索并记账
 export {
@@ -325,6 +330,12 @@ export function registerToolCatalog(
   registerBuiltinTools(registry, ports, { media })
 }
 
+/** 控制工具的完整操作说明与参数按需读取；名称、端口、权限与执行实现保持不变。 */
+function withDeferredControl(spec: ToolSpec): ToolSpec {
+  const [first] = spec.description.split('。', 1)
+  return { ...spec, deferred: { brief: first || spec.summary } }
+}
+
 /** 内置工具的候选：已按会话事实与本机能力筛选，尚未按 `requires` 筛选。 */
 function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
   const shell = commandShell()
@@ -348,8 +359,8 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     updateGoalTool,
     webFetchTool,
     webSearchTool,
-    ...browserTools,
-    ...desktopTools,
+    ...browserTools.map(withDeferredControl),
+    ...desktopTools.map(withDeferredControl),
     ...officeTools,
     readMemoryTool,
     ...(user ? [writeMemoryTool, deleteMemoryTool, moveMemoryTool] : []),
@@ -394,4 +405,4 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
 }
 
 export { withFileLocks } from './file-lock.ts'
-export { importSkills } from './skills/install.ts'
+export { importSkills, skillDirInLayer, skillNamesInLayer } from './skills/install.ts'

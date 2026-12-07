@@ -1,6 +1,6 @@
 /** 模型目录、会话、消息与 run 的接口，前端首屏所需的数据均由此提供。 */
 
-import { cp, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { relative } from 'node:path'
 import type { MediaOperation, MediaParamSpec, ModelSpec } from '@qywork/ai'
 import {
@@ -42,11 +42,13 @@ import {
   catalogKey,
   compactPercentFor,
   contextPanel,
+  defaultEconomicCapFor,
   exportConversationDiagnostics,
   listMediaModels,
   mediaModelLabel,
   modelLabel,
   modelSpecOf,
+  panelEnvelopeFor,
   type QyConfig,
   removeConversationTemp,
   requestItems,
@@ -60,7 +62,6 @@ import {
   createConversation,
   currentGoal,
   deleteConversation,
-  forkConversation,
   getConversation,
   getConversationStep,
   getWorkspace,
@@ -69,6 +70,8 @@ import {
   listConversationChangesPage,
   listConversationHistoryPage,
   listConversations,
+  listConversationTreeIds,
+  listMessages,
   listProviderRequests,
   listRuns,
   requestWithPrevious,
@@ -352,7 +355,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
       attempt: resend?.attempt ?? 0,
       max: resend?.max ?? RESEND_LIMIT,
       recovering: resend?.decision === 'recovery_wait',
-      retryReason: resend ? (decided?.diagnostic?.causes[0]?.message ?? null) : null,
+      retryReason: resend ? (decided?.diagnostic?.causes?.[0]?.message ?? null) : null,
       status: last.status,
       sentAt: last.sentAt,
       headersAt: last.headersAt,
@@ -508,6 +511,52 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   }
 
   /*
+   * 创建分支：复制整棵会话树。请求带 `messageId` 时分支截至该条用户消息：复制完成后在副本上撤回其后的
+   * 第一条消息，分叉点之后的记录只从副本中删除，原会话不变。此时标题沿用原会话的标题，不发送首条消息。
+   *
+   * 不要为截至一条消息的分支另写一份复制：子会话、压缩记录、目标与附件的复制只在 `forkConversation` 一处。
+   */
+  const forkMatch = /^\/api\/conversations\/([^/]+)\/fork$/.exec(p)
+  if (forkMatch && req.method === 'POST') {
+    const body = (await req.json().catch(() => null)) as {
+      title?: unknown
+      messageId?: unknown
+    } | null
+    const id = forkMatch[1] as ConversationId
+    const source = getConversation(d.store, id)
+    if (!source || source.workspaceId !== d.workspaceId)
+      return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    if (source.source !== null) return json({ error: '只能从用户会话创建分支' }, 422)
+    const through = typeof body?.messageId === 'string' && body.messageId ? body.messageId : null
+    // 标题为空的会话在侧栏中显示为「新对话」，截至一条消息的分支沿用这一名称。
+    const title = through
+      ? `${source.title || '新对话'}（分叉）`
+      : typeof body?.title === 'string'
+        ? body.title
+        : ''
+    if (!title.trim()) return json({ error: '请输入分支的首条消息' }, 422)
+    const at = through ? listMessages(d.store, id).findIndex((m) => m.id === through) : -1
+    if (through && at < 0) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    const fork = await d.forkConversation(id, title)
+    if (!fork) return json({ error: '子 agent 正在运行，请在结束或停止后创建分支' }, 409)
+    if (through) {
+      // 副本的消息按原顺序生成新 id，分叉点之后的第一条消息在两条会话中的序号相同。
+      const next = listMessages(d.store, fork.id)[at + 1]
+      if (next) {
+        rewindConversation(d.store, fork.id, next.id)
+        try {
+          d.collectGarbage()
+        } catch {
+          // 正文回收失败不改变结果：记录已从账本中删除，未回收的空间在下次启动或下次删除时回收。
+        }
+      }
+    }
+    const conversation = conversationSummary(getConversation(d.store, fork.id) ?? fork)
+    d.bus.publish({ type: 'conversation.created', conversation })
+    return json({ conversation })
+  }
+
+  /*
    * 归档一条会话：只从列表中移除，不改动任何数据。形状与字段均与项目级的
    * `POST /api/workspaces/:id/archive` 一致，范围为单条会话。
    *
@@ -526,17 +575,17 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   }
 
   /*
-   * 撤回到一条用户消息之前，或截至一条用户消息分叉出一条新会话（`store` 的 `repos/history-edit.ts`）。
+   * 撤回到一条用户消息之前（`store` 的 `repos/history-edit.ts`）。
    *
-   * 运行中的会话返回 409：两者都读取并改写轮次与步骤，运行中的轮次仍在向这些行写入。子会话不支持：
+   * 运行中的会话返回 409：撤回读取并改写轮次与步骤，运行中的轮次仍在向这些行写入。子会话不支持：
    * 它的历史由派发它的会话决定。
    *
    * 撤回是硬删除。被撤回的消息在响应中返回，由界面放回输入框；它的附件文件保留在会话的附件目录中，
-   * 重新发送时仍可引用。分叉把附件目录复制到新会话名下：两条会话各自删除时互不影响。
+   * 重新发送时仍可引用。
    */
-  const editMatch = /^\/api\/conversations\/([^/]+)\/(rewind|fork)$/.exec(p)
-  if (editMatch && req.method === 'POST') {
-    const id = editMatch[1] as ConversationId
+  const rewindMatch = /^\/api\/conversations\/([^/]+)\/rewind$/.exec(p)
+  if (rewindMatch && req.method === 'POST') {
+    const id = rewindMatch[1] as ConversationId
     const conversation = getConversation(d.store, id)
     if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
     if (conversation.parentConversationId) return json({ error: '子会话不支持该操作' }, 422)
@@ -544,47 +593,31 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     const body = (await req.json().catch(() => ({}))) as { messageId?: unknown }
     const messageId =
       typeof body.messageId === 'string' && body.messageId ? (body.messageId as MessageId) : null
-
-    if (editMatch[2] === 'rewind') {
-      if (!messageId) return json({ error: '缺少 messageId' }, 422)
-      const message = rewindConversation(d.store, id, messageId)
-      if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
-      try {
-        d.collectGarbage()
-      } catch {
-        // 正文回收失败不改变结果：记录已从账本中删除，未回收的空间在下次启动或下次删除时回收。
-      }
-      const updated = getConversation(d.store, id) ?? conversation
-      d.bus.publish(
-        {
-          type: 'conversation.updated',
-          conversationId: id,
-          provider: updated.provider,
-          model: updated.model,
-          title: updated.title,
-          mode: updated.mode,
-          updatedAt: updated.updatedAt,
-        },
-        id,
-      )
-      return json({
-        ok: true,
-        message: { content: message.content, attachments: message.attachments },
-      })
+    if (!messageId) return json({ error: '缺少 messageId' }, 422)
+    const message = rewindConversation(d.store, id, messageId)
+    if (!message) return json({ error: 'message not found', message: '消息不存在' }, 404)
+    try {
+      d.collectGarbage()
+    } catch {
+      // 正文回收失败不改变结果：记录已从账本中删除，未回收的空间在下次启动或下次删除时回收。
     }
-
-    // 标题为空的会话在侧栏中显示为「新对话」，分叉沿用这一名称。
-    const fork = forkConversation(
-      d.store,
+    const updated = getConversation(d.store, id) ?? conversation
+    d.bus.publish(
+      {
+        type: 'conversation.updated',
+        conversationId: id,
+        provider: updated.provider,
+        model: updated.model,
+        title: updated.title,
+        mode: updated.mode,
+        updatedAt: updated.updatedAt,
+      },
       id,
-      messageId,
-      `${conversation.title || '新对话'}（分叉）`,
     )
-    if (!fork) return json({ error: 'message not found', message: '消息不存在' }, 404)
-    // 原会话没有附件目录时复制失败，新会话同样没有附件。
-    await cp(attachmentsDirOf(id), attachmentsDirOf(fork.id), { recursive: true }).catch(() => {})
-    d.bus.publish({ type: 'conversation.created', conversation: conversationSummary(fork) })
-    return json({ conversation: conversationSummary(fork) })
+    return json({
+      ok: true,
+      message: { content: message.content, attachments: message.attachments },
+    })
   }
 
   const oneMatch = /^\/api\/conversations\/([^/]+)$/.exec(p)
@@ -635,9 +668,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
        * 停止该会话与其子会话的后台任务（命令、生成、制作文档等），不送达回执：会话删除之后回执无处投递，
        * 生成仍会计费并写入工作区，制作文档所在的临时目录随即被删除。`isBusy` 不含后台任务。
        */
-      for (const cv of [id, ...listChildConversations(d.store, id).map((c) => c.id)]) {
-        d.commands.stopOf(cv)
-      }
+      const tree = listConversationTreeIds(d.store, id)
+      for (const cv of tree) d.commands.stopOf(cv)
       // 先关闭该会话名下的内置浏览器 AI 页面：会话删除后页面归属无从追溯，保留即成为孤立页面。
       await d.closeBrowserPages(id)
       // 临时目录在删除账本记录之前删除：子会话随父会话级联删除后无法再列出它们的目录。
@@ -651,7 +683,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
        *
        * 删除失败不改变接口结果：回收的是磁盘空间，与正确性无关。
        */
-      await rm(attachmentsDirOf(id), { recursive: true, force: true }).catch(() => {})
+      for (const cv of tree)
+        await rm(attachmentsDirOf(cv), { recursive: true, force: true }).catch(() => {})
       /*
        * 正文回收放在主库删除提交之后。若放在同一事务中，事务回滚会恢复引用，
        * 而已删除的字节无法恢复，形成悬空引用。
@@ -769,9 +802,11 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 并入子会话的轮次：子会话不在本会话的对话流中，但其费用由本会话引发。
       // 名称取子会话标题，与卡片上显示的名称一致。
       const payload: ConversationRunsResponse = {
-        runs: listRuns(d.store, id),
+        runs: listRuns(d.store, id).filter((run) => !run.inherited),
         childRuns: listChildConversations(d.store, id).flatMap((child) =>
-          listRuns(d.store, child.id).map((run) => ({ name: child.title, run })),
+          listRuns(d.store, child.id)
+            .filter((run) => !run.inherited)
+            .map((run) => ({ name: child.title, run })),
         ),
       }
       return json(payload)
@@ -837,12 +872,30 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 与轮次启动时的配置错误为同一报错。
       return json({ error: err instanceof Error ? err.message : String(err) }, 409)
     }
+    const providerName = conv.provider
+    const economicSoftCapTokens = defaultEconomicCapFor(d.config, spec)
     return json({
-      context: contextPanel(
+      context: await contextPanel(
         d.store,
         id,
-        { ...spec, providerName: conv.provider, providerKind: stored.kind },
+        { ...spec, providerName, providerKind: stored.kind, economicSoftCapTokens },
         compactPercent,
+        () => {
+          const options = {
+            config: d.config,
+            spec,
+            kind: stored.kind,
+            providerName,
+            member: conv.parentConversationId !== null,
+          }
+          if (!options.member && d.topLevelEnvelope) {
+            const workspace = workspaceOf(d.store, id)
+            if (!workspace) throw new Error('本会话未找到对应的项目目录')
+            return d.topLevelEnvelope(id, workspace, options)
+          }
+          return panelEnvelopeFor(options)
+        },
+        { calibrateSwitchedEstimate: true },
       ),
     })
   }

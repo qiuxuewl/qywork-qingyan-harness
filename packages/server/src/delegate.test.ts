@@ -5,22 +5,25 @@
  * 回执正文的形状、按会话停止、图的推进（首次派发 → 一个节点执行完毕后派发下游 → 一个节点失败时先发送失败回执 →
  * 上游全部完成后发送检查点回执 → approve / revise）、子 agent 的思考强度（`team-run.ts` 的 `memberEffort`）、
  * 角色清单中按派发规则求得的接口与模型（`targets`），
- * 子 agent 的模型请求失败时一轮内重发、用尽即发送列出各次失败原因的回执，以及 `subagents.ts` 的运行表。
+ * 子 agent 的模型请求失败时一轮内重发、用尽即发送列出各次失败原因的回执、`subagents.ts` 的运行表，
+ * 以及 `delegate-handoff.ts` 的同模型有意接续交接与版本/权限/工作区/评审/模型隔离边界。
  *
  * 使用真实链路的原因：该通道的行为是「派发之后，卡片上对应的节点随之更新，回执自动返回」。
  * 把 `runBuiltinMember` 换成桩只能验证「桩被调用」；实际可能出错的是装配：
  * 事件是否携带 stepId（不携带则前端整条丢弃）、终态是否发送（不发送则该节点始终停留在进行中）、
  * 回执是否投递（不投递则本次派发等同于丢失）。
  *
- * 外部 CLI 分支覆盖「派发、执行完毕、节点记录写入」、观察器的忽略判定，以及无法启动时
- * 观察窗口照常关闭：在 PATH 上放置一个假的 `codex.cmd`。
+ * 外部 CLI 分支覆盖 `conversations/cli-history.ts` 的历史交接、独立续派、派发与回执，以及观察器的忽略判定，
+ * 并验证无法启动时观察窗口照常关闭：在 PATH 上放置替身 CLI。
  * 实际 CLI 是否按约定输出由真机验收（`scripts/smoke-cli-receipt.ts`）。
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { DelegatePort, Ports, provide, ToolRegistry } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as core from '@qywork/core'
 import {
   type AgentEvent,
@@ -34,7 +37,7 @@ import {
   TRANSIENT_RETRY_DELAYS_MS,
   type WorkflowCall,
 } from '@qywork/core'
-import type { QyConfig } from '@qywork/runtime'
+import { type QyConfig, Session } from '@qywork/runtime'
 import * as ledger from '@qywork/store'
 import {
   appendMessage,
@@ -43,20 +46,30 @@ import {
   contentPathFor,
   createConversation,
   createRun,
+  fileReadHash,
   getConversation,
   listChildConversations,
   listConversationChangesPage,
   listMessages,
   listRuns,
   listSteps,
+  recordFileRead,
   Store,
+  setConversationModel,
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
 import { findCli } from '@qywork/team'
-import { openChangeWindow, settleEvents } from '@qywork/tools'
+import {
+  fileVersionHash,
+  openChangeWindow,
+  registerBuiltinTools,
+  resolveInWorkspace,
+  settleEvents,
+} from '@qywork/tools'
 import { EventBus } from './bus.ts'
 import { makeDelegate } from './delegate.ts'
+import { prepareSubagentHandoff } from './delegate-handoff.ts'
 import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -220,8 +233,9 @@ afterAll(async () => {
   await provider.stop(true)
   store?.close()
   content?.close()
-  await rm(dir, { recursive: true, force: true }).catch(() => {})
-  await rm(dbDir, { recursive: true, force: true }).catch(() => {})
+  for (const path of [dir, dbDir]) {
+    if (path && dirname(path) === tmpdir()) await rm(path, { recursive: true, force: true })
+  }
 })
 
 /** 每个用例使用新的会话与新的脚本。 */
@@ -347,6 +361,8 @@ async function withCliOutput(
 /** 以一段 Node 脚本替换指定厂商的本机入口。 */
 async function withCliScript(id: string, code: string, check: () => Promise<void>) {
   const bin = await mkdtemp(join(dir, 'receipt-cli-'))
+  // POSIX 直接运行无扩展名的入口，不能继承仓库根的 ES module 类型；它与 .cmd 入口均执行 CommonJS 脚本。
+  await writeFile(join(bin, 'package.json'), JSON.stringify({ type: 'commonjs' }))
   await mkdir(join(bin, 'node_modules', 'fake-cli'), { recursive: true })
   await writeFile(join(bin, 'node_modules', 'fake-cli', 'index.js'), code)
   await writeFile(join(bin, id), `#!/usr/bin/env node\n${code}\n`, { mode: 0o755 })
@@ -369,6 +385,189 @@ async function withCliScript(id: string, code: string, check: () => Promise<void
     else process.env.PATH = path
   }
 }
+
+describe('已结束的子 agent 的会话分支', () => {
+  /** 经工具入口按名称或 id 派发，并保留与真实分支相同的工具卡、参数与节点回执。 */
+  async function dispatch(parent: ConversationId, args: Record<string, string>) {
+    const registry = new ToolRegistry()
+    const ports = new Ports([provide(DelegatePort, delegate(parent))])
+    registerBuiltinTools(registry, ports)
+    const runId = run(parent, crypto.randomUUID())
+    const step = appendStep(store, {
+      runId,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'subagent',
+      status: 'running',
+      payload: { kind: 'tool_call', args },
+    })
+    const result = await registry.execute('subagent', args, {
+      workspaceRoot: dir,
+      conversationId: parent,
+      runId,
+      stepId: step.id,
+      model: 'test',
+      contextWindow: 200_000,
+      density: DEFAULT_DENSITY,
+      vision: null,
+      state: new Map(),
+      sink: null,
+      port: ports.get,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestPermission: async () => ({ allowed: true }),
+    })
+    settleToolStep(store, step.id, result.status, {
+      kind: 'tool_result',
+      args,
+      outcome: { ...result, executed: result.executed ?? true },
+    })
+    ledger.finishRun(store, runId, { status: 'done', stopReason: 'completed' })
+    if (result.status === 'success')
+      await until(() => !runs.isBusy(parent), '子 agent 结束', 10_000)
+    return result
+  }
+
+  test('内置子 agent 按名称和新 id 续接副本的历史，原件仍可独立派发', async () => {
+    const parent = conversation()
+    const requests: string[] = []
+    router = (body) => {
+      requests.push(body)
+      return say(`模型回执-${requests.length}`)()
+    }
+    const first = await dispatch(parent, { name: '核对者', task: '原始任务甲' })
+    expect(first.status).toBe('success')
+    const original = first.data?.subagentId as ConversationId
+    const fork = ledger.forkConversation(store, parent, '独立核对', { content }).id
+    expect(requests).toHaveLength(1)
+    const [copy] = listChildConversations(store, fork)
+    expect(copy!.id).not.toBe(original)
+    expect(
+      (await dispatch(fork, { subagent: '核对者', task: '分支独有任务乙' })).data?.subagentId,
+    ).toBe(copy!.id)
+    expect(requests[1]).toContain('原始任务甲')
+    expect(requests[1]).toContain('模型回执-1')
+    expect(
+      (await dispatch(parent, { subagent: original, task: '原件独有任务丙' })).data?.subagentId,
+    ).toBe(original)
+    expect(requests[2]).not.toContain('分支独有任务乙')
+    expect(requests[2]).not.toContain('模型回执-2')
+    expect((await dispatch(fork, { subagent: copy!.id, task: '继续核对' })).data?.subagentId).toBe(
+      copy!.id,
+    )
+    expect(requests[3]).toContain('分支独有任务乙')
+    expect(requests[3]).toContain('模型回执-2')
+    expect(requests[3]).not.toContain('原件独有任务丙')
+    expect(requests[3]).not.toContain('模型回执-3')
+    expect((await dispatch(fork, { subagent: original, task: '归属检查' })).status).toBe('failure')
+    expect(requests).toHaveLength(4)
+  }, 20_000)
+
+  test('CLI 副本首次交接分支点的记录，后续仅使用自己的外部会话号', async () => {
+    const parent = conversation()
+    const logPath = join(dbDir, `${parent}.jsonl`)
+    const calls = async () =>
+      (await readFile(logPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((s) => JSON.parse(s) as { resume: string | null; prompt: string; id: string })
+    const code = `const args=process.argv.slice(2), resume=args.includes('--resume')?args[args.indexOf('--resume')+1]:null, id=resume??require('crypto').randomUUID(), prompt=args[args.indexOf('-p')+1]; require('fs').appendFileSync(${JSON.stringify(logPath)},JSON.stringify({resume,id,prompt})+'\\n'); console.log(JSON.stringify({type:'result',subtype:'success',result:'回执-'+id,session_id:id}));`
+    await withCliScript('claude', code, async () => {
+      const first = await dispatch(parent, {
+        cli: 'claude',
+        name: '核对',
+        task: '历史指令 $& {session}',
+      })
+      expect(first.status).toBe('success')
+      const original = first.data?.subagentId as ConversationId
+      const originalHandle = getConversation(store, original)!.externalSession
+      expect(originalHandle, receipts.at(-1)?.content).toBeTruthy()
+      await dispatch(parent, { cli: 'claude', name: '核对', task: '同名成员独有指令' })
+      const fork = ledger.forkConversation(store, parent, '核对分支', { content }).id
+      expect(await calls()).toHaveLength(2)
+      expect(listChildConversations(store, fork).every((c) => c.externalSession === null)).toBe(
+        true,
+      )
+      // 同名成员按首次派发卡的节点 id 区分。
+      const firstCard = listSteps(store, listRuns(store, fork)[0]!.id)[0]!.payload
+      if (firstCard?.kind !== 'tool_result') throw new Error('未复制派发卡')
+      const copiedId = firstCard.nodes?.child?.subagentId
+      if (!copiedId) throw new Error('副本派发卡缺少子 agent 的 id')
+      expect(copiedId).not.toBe(original)
+      expect(getConversation(store, copiedId)).toMatchObject({
+        externalSession: null,
+        sourceRef: 'claude',
+      })
+      await dispatch(parent, { subagent: original, task: '原件分支点之后的指令' })
+      const result = await dispatch(fork, { subagent: copiedId, task: '仅在分支继续' })
+      expect(result.message).toContain('不包含 CLI 私有历史')
+      const log = await calls()
+      expect(log[2]?.resume).toBe(originalHandle)
+      expect(log[3]?.resume).toBeNull()
+      expect(log[3]?.prompt).toContain('历史指令 $& {session}')
+      expect(log[3]?.prompt).toContain(`回执-${originalHandle}`)
+      expect(log[3]?.prompt).not.toContain('同名成员独有指令')
+      expect(log[3]?.prompt).not.toContain('原件分支点之后的指令')
+      expect(log[3]?.prompt).toContain('仅在分支继续')
+      const ownHandle = getConversation(store, copiedId)!.externalSession
+      expect(ownHandle).toBe(log[3]!.id)
+      expect(ownHandle).not.toBe(originalHandle)
+      await dispatch(fork, { subagent: copiedId, task: '下一项任务' })
+      const last = (await calls()).at(-1)!
+      expect(last.resume).toBe(ownHandle)
+      expect(last.prompt).not.toContain('历史指令')
+      expect(getConversation(store, original)?.externalSession).toBe(originalHandle)
+    })
+  }, 30_000)
+
+  test('无会话号的 CLI 从工作流节点交接，每次追加本分支自己的指令与回执', async () => {
+    const parent = conversation()
+    await withCliScript(
+      'gemini',
+      `console.log(process.argv[process.argv.indexOf('-p')+1].split('## 输出格式')[0]+'；输出已核对')`,
+      async () => {
+        const graph = {
+          goal: '项目甲',
+          nodes: [
+            { id: 'cli', cli: 'gemini', task: '检查 {goal}' },
+            { id: 'check', kind: 'checkpoint', label: '审批', needs: ['cli'] },
+          ],
+        }
+        const runId = run(parent, '历史图')
+        await invoke(parent, runId, 1, graph, parsedStart(graph))
+        await until(() => receipts.length === 1, '工作流回执')
+        const fork = ledger.forkConversation(store, parent, '工作流分支', { content }).id
+        const [child] = listChildConversations(store, fork)
+        const first = await dispatch(fork, { subagent: child!.id, task: '第一次跟进' })
+        expect(first.status).toBe('success')
+        expect(receipts.at(-1)?.content).toContain('检查 项目甲')
+        expect(receipts.at(-1)?.content).toContain('输出已核对')
+        await dispatch(fork, { subagent: child!.id, task: '第二次跟进' })
+        expect(receipts.at(-1)?.content).toContain('第一次跟进')
+        expect(receipts.at(-1)?.content).toContain('第二次跟进')
+      },
+    )
+  }, 20_000)
+
+  test('缺少可交接历史时拒绝续派并说明如何新建独立 CLI，不发送孤立的新指令', async () => {
+    const parent = conversation()
+    const child = createConversation(store, {
+      workspaceId: workspaceId as never,
+      provider: 'cli',
+      model: 'grok',
+      source: 'cli',
+      sourceRef: 'grok',
+      title: '无历史',
+      parentConversationId: parent,
+    })
+    await withCliOutput('grok', 'unexpected', 1, async () => {
+      const result = await dispatch(parent, { subagent: child.id, task: '继续' })
+      expect(result.status).toBe('failure')
+      expect(result.message).toContain('使用 cli=grok 新建独立子 agent')
+      expect(receipts).toHaveLength(0)
+    })
+  })
+})
 
 describe('外部 CLI 失败回执', () => {
   test('六种 CLI 的失败进入节点、持久化记录和单项回执', async () => {
@@ -2363,4 +2562,558 @@ test('成员装配抛出时子会话的占位随之释放，再次派发照常�
   await until(() => receipts.length === 2, '第二次的回执', 10_000)
   expect(receipts[1]?.content).toContain('第二次完成')
   expect(runs.hasRun(child)).toBe(false)
+})
+
+test('顶层会话按需加载 subagent 取得可分配模型目录后按 provider/model 派发子 agent', async () => {
+  const cid = conversation()
+  const seenParentBodies: string[] = []
+  let parentStep = 0
+  const callTurn = (id: string, name: string, args: Record<string, unknown>) =>
+    sse([
+      { type: 'response.created', response: { id: `resp_${id}` } },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          id: `fc_${id}`,
+          call_id: id,
+          name,
+          arguments: JSON.stringify(args),
+          status: 'completed',
+        },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: `resp_${id}`,
+          status: 'completed',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            input_tokens_details: { cached_tokens: 0 },
+          },
+        },
+      },
+    ])
+  router = (body) => {
+    if (body.includes('"model":"qwen/model-3.8"')) {
+      return new Response(textTurn('按需子任务已完成'), { headers: SSE_HEADERS })
+    }
+    seenParentBodies.push(body)
+    parentStep++
+    if (parentStep === 1) {
+      return new Response(callTurn('c_load', 'load_tool', { names: ['subagent'] }), {
+        headers: SSE_HEADERS,
+      })
+    }
+    if (parentStep === 2) {
+      return new Response(
+        callTurn('c_sub', 'subagent', {
+          name: '按需核对',
+          provider: '另/接口',
+          model: 'qwen/model-3.8',
+          task: '核对按需派发',
+        }),
+        { headers: SSE_HEADERS },
+      )
+    }
+    return new Response(textTurn('已派发完成'), { headers: SSE_HEADERS })
+  }
+  const session = new Session({
+    content,
+    store,
+    config,
+    workspaceRoot: dir,
+    signal: new AbortController().signal,
+    ports: new Ports([provide(DelegatePort, delegate(cid))]),
+  })
+  for await (const _ev of session.ask('派给指定模型执行核对', cid)) {
+    // 消费完整事件流
+  }
+  await session.dispose()
+  await until(() => receipts.length === 1, '按需派发子 agent 回执', 10_000)
+
+  expect(seenParentBodies).toHaveLength(3)
+  expect(seenParentBodies[0]).not.toContain('qwen/model-3.8')
+  expect(seenParentBodies[1]).toContain('qwen/model-3.8')
+  expect(seenParentBodies[1]).toContain('另/接口')
+  const children = listChildConversations(store, cid)
+  expect(children).toHaveLength(1)
+  expect(children[0]?.provider).toBe('另/接口')
+  expect(children[0]?.model).toBe('qwen/model-3.8')
+  expect(receipts[0]?.content).toContain('按需子任务已完成')
+}, 15_000)
+
+describe('同模型有意接续显式交接与隔离边界', () => {
+  const teamFile = () => join(dir, '.qy', 'team.json')
+  let outsideDir = ''
+
+  beforeAll(async () => {
+    outsideDir = await mkdtemp(join(tmpdir(), 'qywork-other-ws-'))
+    await writeFile(join(outsideDir, 'secret.ts'), 'export const outside = 1\n', 'utf8')
+    await mkdir(dirname(teamFile()), { recursive: true })
+    await writeFile(
+      teamFile(),
+      JSON.stringify({
+        roles: [
+          {
+            id: 'implementer',
+            name: '实现者',
+            description: '按方案继续完成代码修改与测试',
+            systemPrompt: '专注按规范完成实现。',
+          },
+          {
+            id: 'reviewer',
+            name: '审查员',
+            description: '负责独立代码审查与缺陷排查',
+            systemPrompt: '保持独立视角审查改动。',
+          },
+          {
+            id: 'pinned-other',
+            name: '异模助手',
+            description: '使用另一模型处理任务',
+            systemPrompt: '按指令执行。',
+            provider: '另/接口',
+            model: 'qwen/model-3.8',
+          },
+          {
+            id: 'no-read',
+            name: '纯分析',
+            description: '无文件读取权限的纯文本角色',
+            systemPrompt: '仅根据任务描述回答。',
+            allowedTools: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+  })
+
+  afterAll(async () => {
+    if (outsideDir) await rm(outsideDir, { recursive: true, force: true }).catch(() => {})
+  })
+
+  test('同模型有意接续传递已核实结论与版本，但不把未变等同于子任务已掌握内容（子会话直接编辑仍被拒）', async () => {
+    const rel = 'handoff-unchanged.ts'
+    const filePath = join(dir, rel)
+    await writeFile(filePath, 'export const timeoutMs = 30_000\n', 'utf8')
+    const abs = await resolveInWorkspace(dir, rel)
+    const digest = await fileVersionHash(abs)
+    const cid = conversation()
+    recordFileRead(store, cid, abs, digest)
+
+    const childBodies: string[] = []
+    let childTurn = 0
+    const callTurn = (id: string, name: string, args: Record<string, unknown>) =>
+      sse([
+        { type: 'response.created', response: { id: `resp_${id}` } },
+        {
+          type: 'response.output_item.done',
+          item: {
+            type: 'function_call',
+            id: `fc_${id}`,
+            call_id: id,
+            name,
+            arguments: JSON.stringify(args),
+            status: 'completed',
+          },
+        },
+        {
+          type: 'response.completed',
+          response: {
+            id: `resp_${id}`,
+            status: 'completed',
+            usage: {
+              input_tokens: 60,
+              output_tokens: 15,
+              input_tokens_details: { cached_tokens: 0 },
+            },
+          },
+        },
+      ])
+    router = (body) => {
+      childBodies.push(body)
+      childTurn++
+      if (childTurn === 1) {
+        // 子任务未先调用 read_file 就直接 edit_file，必须因尚未读取被拒绝。
+        return new Response(
+          callTurn('c_edit', 'edit_file', {
+            path: rel,
+            edits: [{ old_string: '30_000', new_string: '60_000' }],
+          }),
+          { headers: SSE_HEADERS },
+        )
+      }
+      return new Response(textTurn('已确认须先读取再修改'), { headers: SSE_HEADERS })
+    }
+
+    const res = await delegate(cid).dispatch({
+      target: { kind: 'role', role: 'implementer' },
+      task: '接续更新超时配置',
+      handoff: {
+        mode: 'continuation',
+        conclusions: ['超时阈值需按配置中心统一管理'],
+        files: [
+          {
+            path: rel,
+            lines: '1-5',
+            summary: 'timeoutMs 当前为 30_000',
+          },
+        ],
+      },
+      ...spot(cid),
+    })
+    expect(res.ok).toBe(true)
+    expect(res.note).toBeUndefined()
+    await until(() => receipts.length === 1, '同模型接续子任务回执', 10_000)
+
+    expect(childBodies.length).toBe(2)
+    // 首轮输入包含原任务、结论、文件路径、行范围、真实 sha256 前缀、已核实要点，并明确区分未变与已掌握全文。
+    expect(childBodies[0]).toContain('接续更新超时配置')
+    expect(childBodies[0]).toContain('超时阈值需按配置中心统一管理')
+    expect(childBodies[0]).toContain(rel)
+    expect(childBodies[0]).toContain('1-5')
+    expect(childBodies[0]).toContain(`sha256:${digest.slice(0, 12)}`)
+    expect(childBodies[0]).toContain('版本未变')
+    expect(childBodies[0]).toContain('timeoutMs 当前为 30_000')
+    expect(childBodies[0]).toContain('不代表你已掌握全文')
+    // 子会话的 file_reads 绝不继承父会话读取记录，直接编辑必须被工具守卫拒绝。
+    expect(fileReadHash(store, res.subagentId as ConversationId, abs)).toBeNull()
+    expect(childBodies[1]).toContain('尚未读取')
+    expect(await Bun.file(filePath).text()).toBe('export const timeoutMs = 30_000\n')
+  }, 15_000)
+
+  test('省略 handoff 时即使提及父会话已读文件也不自动共享父结论或读取记录', async () => {
+    const rel = 'handoff-opt-in.ts'
+    const filePath = join(dir, rel)
+    await writeFile(filePath, 'export const flag = true\n', 'utf8')
+    const abs = await resolveInWorkspace(dir, rel)
+    const cid = conversation()
+    recordFileRead(store, cid, abs, await fileVersionHash(abs))
+
+    const childBodies: string[] = []
+    router = (body) => {
+      childBodies.push(body)
+      return new Response(textTurn('独立检查完毕'), { headers: SSE_HEADERS })
+    }
+    const res = await delegate(cid).dispatch({
+      target: { kind: 'role', role: 'reviewer' },
+      task: `请检查 ${rel} 的实现`,
+      ...spot(cid),
+    })
+    expect(res.ok).toBe(true)
+    await until(() => receipts.length === 1, '未带 handoff 的审查回执', 10_000)
+    expect(childBodies[0]).not.toContain('父会话交接')
+    expect(childBodies[0]).not.toContain('sha256:')
+    expect(fileReadHash(store, res.subagentId as ConversationId, abs)).toBeNull()
+  }, 10_000)
+
+  test('文件版本变化或无法核实时作废原要点并要求重读，同时通过 note 告知父会话', async () => {
+    const changedRel = 'handoff-changed.ts'
+    const unreadRel = 'handoff-unread.ts'
+    const missingRel = 'handoff-missing.ts'
+    const changedPath = join(dir, changedRel)
+    const unreadPath = join(dir, unreadRel)
+    await writeFile(changedPath, 'export const v = 1\n', 'utf8')
+    await writeFile(unreadPath, 'export const u = 1\n', 'utf8')
+    const changedAbs = await resolveInWorkspace(dir, changedRel)
+    const baselineHash = await fileVersionHash(changedAbs)
+    const cid = conversation()
+    recordFileRead(store, cid, changedAbs, baselineHash)
+    // 派发前磁盘内容发生变化。
+    await writeFile(changedPath, 'export const v = 2\n', 'utf8')
+    const currentHash = await fileVersionHash(changedAbs)
+
+    const childBodies: string[] = []
+    router = (body) => {
+      childBodies.push(body)
+      return new Response(textTurn('已重新核实'), { headers: SSE_HEADERS })
+    }
+    const res = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '续作实现' },
+      task: '根据评审意见修复配置模块',
+      handoff: {
+        mode: 'continuation',
+        conclusions: ['v 原为 1，需要改为支持动态加载'],
+        files: [
+          {
+            path: changedRel,
+            summary: '过时的旧要点：v 等于 1',
+          },
+          {
+            path: unreadRel,
+            summary: '未经读取的要点：u 等于 1',
+          },
+          {
+            path: missingRel,
+            summary: '不存在文件的要点',
+          },
+        ],
+      },
+      ...spot(cid),
+    })
+    expect(res.ok).toBe(true)
+    expect(res.note).toContain('1 个文件版本已变化')
+    expect(res.note).toContain('2 个文件无法核实版本')
+    await until(() => receipts.length === 1, '版本变化交接回执', 10_000)
+
+    const sentPrompt = childBodies[0] ?? ''
+    expect(sentPrompt).toContain('版本已变化')
+    expect(sentPrompt).toContain(`sha256:${baselineHash.slice(0, 12)}`)
+    expect(sentPrompt).toContain(`sha256:${currentHash.slice(0, 12)}`)
+    expect(sentPrompt).toContain('无法核实版本')
+    expect(sentPrompt).toContain('必须先 read_file 重新读取')
+    expect(sentPrompt).toContain('不可直接采信')
+    // 过期与无法核实文件的 summary 不得注入给子任务。
+    expect(sentPrompt).not.toContain('过时的旧要点：v 等于 1')
+    expect(sentPrompt).not.toContain('未经读取的要点：u 等于 1')
+    expect(sentPrompt).not.toContain('不存在文件的要点')
+
+    // 显式提供版本前缀时：与磁盘当前哈希匹配则判为未变，不匹配判为版本已变化，非法格式判为无法核实。
+    const parent = getConversation(store, cid)!
+    const explicit = await prepareSubagentHandoff({
+      handoff: {
+        mode: 'continuation',
+        files: [
+          {
+            path: changedRel,
+            version: `sha256:${currentHash.slice(0, 12)}`,
+            summary: '最新要点：v 为 2',
+          },
+          { path: unreadRel, version: 'sha256:000000000000', summary: '不匹配要点' },
+          { path: unreadRel, version: 'v1', summary: '非法版本要点' },
+        ],
+      },
+      task: '核对显式版本',
+      workspaceRoot: dir,
+      parent,
+      target: {
+        workspaceId: parent.workspaceId,
+        provider: parent.provider,
+        model: parent.model,
+        title: '续作实现',
+        source: 'temp',
+      },
+      role: null,
+      cli: null,
+      parentReadHash: () => null,
+    })
+    expect(explicit.ok).toBe(true)
+    if (explicit.ok) {
+      expect(explicit.prompt).toContain('最新要点：v 为 2')
+      expect(explicit.prompt).not.toContain('不匹配要点')
+      expect(explicit.prompt).not.toContain('非法版本要点')
+      expect(explicit.prompt).toContain('版本已变化')
+      expect(explicit.prompt).toContain('提供的版本标识格式无法核对')
+      expect(explicit.note).toContain('1 个文件版本已变化')
+      expect(explicit.note).toContain('1 个文件无法核实版本')
+    }
+  }, 10_000)
+
+  test('跨工作区路径、逃逸联接、凭证文件与无权限场景均严格拒绝且不创建空子会话', async () => {
+    await writeFile(join(dir, 'id_rsa'), 'PRIVATE-KEY-PLACEHOLDER\n', 'utf8')
+    await writeFile(join(dir, '.npmrc'), '//registry.npmjs.org/:_authToken=placeholder\n', 'utf8')
+    await writeFile(join(dir, 'ok-inside.ts'), 'export const x = 1\n', 'utf8')
+    const linkDir = join(dir, 'escape-link')
+    let createdLink = false
+    try {
+      await symlink(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+      createdLink = true
+    } catch {
+      // 部分受限环境禁止创建链接时跳过链接单项，其余跨区用例照常执行。
+    }
+    const cid = conversation()
+    const at = spot(cid)
+    let providerHits = 0
+    router = () => {
+      providerHits++
+      return new Response(textTurn('不应到达'), { headers: SSE_HEADERS })
+    }
+
+    const refusedPaths = [
+      '../secret.ts',
+      join(outsideDir, 'secret.ts'),
+      'id_rsa',
+      '.npmrc',
+      ...(createdLink ? ['escape-link/secret.ts'] : []),
+    ]
+    for (const badPath of refusedPaths) {
+      const res = await delegate(cid).dispatch({
+        target: { kind: 'temp', name: '续作实现' },
+        task: '继续处理',
+        handoff: {
+          mode: 'continuation',
+          files: [{ path: badPath, summary: '不应传递' }],
+        },
+        ...at,
+      })
+      expect(res.ok).toBe(false)
+    }
+    // 无 read_file 权限的纯分析角色不得接收 handoff.files。
+    const noReadRes = await delegate(cid).dispatch({
+      target: { kind: 'role', role: 'no-read' },
+      task: '继续分析',
+      handoff: {
+        mode: 'continuation',
+        files: [{ path: 'ok-inside.ts', summary: 'x 为 1' }],
+      },
+      ...at,
+    })
+    expect(noReadRes.ok).toBe(false)
+    expect(noReadRes.error).toContain('read_file')
+
+    // 校验失败均发生在创建子会话之前，不留下空子会话，不发送模型请求。
+    expect(listChildConversations(store, cid)).toHaveLength(0)
+    expect(providerHits).toBe(0)
+
+    // 底层文件系统返回 EACCES 与跨工作区子会话记录同样被拒绝。
+    const parent = getConversation(store, cid)!
+    const eacces = await prepareSubagentHandoff({
+      handoff: { mode: 'continuation', files: [{ path: 'ok-inside.ts' }] },
+      task: '继续处理',
+      workspaceRoot: dir,
+      parent,
+      target: {
+        workspaceId: parent.workspaceId,
+        provider: parent.provider,
+        model: parent.model,
+        title: '续作实现',
+        source: 'temp',
+      },
+      role: null,
+      cli: null,
+      parentReadHash: () => null,
+      probe: {
+        statFile: async () => {
+          const err = new Error('permission denied') as NodeJS.ErrnoException
+          err.code = 'EACCES'
+          throw err
+        },
+        hashFile: async () => 'unused',
+      },
+    })
+    expect(eacces.ok).toBe(false)
+    if (!eacces.ok) expect(eacces.error).toContain('没有读取权限')
+
+    const crossWs = await prepareSubagentHandoff({
+      handoff: { mode: 'continuation', conclusions: ['事实'] },
+      task: '继续处理',
+      workspaceRoot: dir,
+      parent,
+      target: {
+        workspaceId: 'ws_other',
+        provider: parent.provider,
+        model: parent.model,
+        title: '续作实现',
+        source: 'temp',
+      },
+      role: null,
+      cli: null,
+      parentReadHash: () => null,
+    })
+    expect(crossWs.ok).toBe(false)
+    if (!crossWs.ok) expect(crossWs.error).toContain('跨工作区')
+  }, 10_000)
+
+  test('独立评审任务与其他模型、外部 CLI 均禁止注入父会话结论', async () => {
+    const cid = conversation()
+    const at = spot(cid)
+    let providerHits = 0
+    router = () => {
+      providerHits++
+      return new Response(textTurn('不应到达'), { headers: SSE_HEADERS })
+    }
+    const handoff = {
+      mode: 'continuation' as const,
+      conclusions: ['父会话结论：实现已无缺陷'],
+    }
+
+    // 1. 审查角色、独立评审标题、独立评审指令均拒绝注入父结论。
+    const reviewRole = await delegate(cid).dispatch({
+      target: { kind: 'role', role: 'reviewer' },
+      task: '查看本次变更',
+      handoff,
+      ...at,
+    })
+    expect(reviewRole.ok).toBe(false)
+    expect(reviewRole.error).toContain('独立评审')
+
+    const reviewTemp = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '独立评审' },
+      task: '评估实现质量',
+      handoff,
+      ...at,
+    })
+    expect(reviewTemp.ok).toBe(false)
+    expect(reviewTemp.error).toContain('独立评审')
+
+    const reviewTask = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '助手' },
+      task: '请对本次修改做独立评审',
+      handoff,
+      ...at,
+    })
+    expect(reviewTask.ok).toBe(false)
+    expect(reviewTask.error).toContain('独立评审')
+
+    // 2. 显式指定其他模型、固定其他模型的角色均拒绝。
+    const explicitOther = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '续作' },
+      provider: '另/接口',
+      model: 'qwen/model-3.8',
+      task: '继续实现',
+      handoff,
+      ...at,
+    })
+    expect(explicitOther.ok).toBe(false)
+    expect(explicitOther.error).toContain('同模型')
+
+    const pinnedRoleOther = await delegate(cid).dispatch({
+      target: { kind: 'role', role: 'pinned-other' },
+      task: '继续实现',
+      handoff,
+      ...at,
+    })
+    expect(pinnedRoleOther.ok).toBe(false)
+    expect(pinnedRoleOther.error).toContain('同模型')
+
+    // 3. 外部 CLI 拒绝注入父结论。
+    await withCliOutput(
+      'codex',
+      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1 } }),
+      0,
+      async () => {
+        const cliRes = await delegate(cid).dispatch({
+          target: { kind: 'cli', cli: 'codex' },
+          task: '继续实现',
+          handoff,
+          ...at,
+        })
+        expect(cliRes.ok).toBe(false)
+        expect(cliRes.error).toContain('外部 CLI')
+      },
+    )
+    expect(listChildConversations(store, cid)).toHaveLength(0)
+    expect(providerHits).toBe(0)
+
+    // 4. 续接已有子 agent 时，若父会话已切换为其他模型，则不得再传递父结论。
+    const created = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '续作实现' },
+      task: '首轮任务',
+      ...at,
+    })
+    expect(created.ok).toBe(true)
+    await until(() => receipts.length === 1, '首轮同模型子任务回执', 10_000)
+    setConversationModel(store, cid, { provider: '另/接口', model: 'qwen/model-3.8' })
+    const switchedResume = await delegate(cid).dispatch({
+      target: { subagent: created.subagentId! },
+      task: '继续下一阶段',
+      handoff,
+      ...at,
+    })
+    expect(switchedResume.ok).toBe(false)
+    expect(switchedResume.error).toContain('同模型')
+    expect(providerHits).toBe(1)
+  }, 15_000)
 })

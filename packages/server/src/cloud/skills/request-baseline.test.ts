@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: '5748ef637992cc7c172a67a73eb09ce46b2fd9140e136e5bb0d8c24f73d51e37',
-  chat: '80eedba50b298cac857d705a86c1d4512a630bca4843fc72e599bb6a34f12184',
-  responses: '2dc8bbfe5d7891cd7a78ecc224485fcce555a73f293156fa17dd9a4d5b47f2d1',
+  anthropic: '746656ab67aab3cf7599008aacb6159bb509d399dfb14ebb3beec06ce6ef7437',
+  chat: '3476a6e3bdd3188625ae410832027bce41064231f93ac190d2d0521eb47adaaf',
+  responses: '877425a5289ae35ef1618d496a46d25fb24a2e8d0b5819cf5edb91093f4c1168',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {
@@ -216,6 +216,8 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
     const content = new ContentStore(':memory:')
     const config: QyConfig = {
       active: { provider: p.provider, model: p.model },
+      // 固定生成基准时的设置，以便逐字节检查协议请求内容。
+      compactPercent: { large: 80, medium: 80, small: 80 },
       providers: {
         [p.provider]: {
           kind: p.kind,

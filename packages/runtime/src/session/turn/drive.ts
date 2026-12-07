@@ -1,12 +1,12 @@
 /** 驱动阶段：广播会话更新与本轮开始，装配本轮的 AgentLoop 并转发其事件。 */
 
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
-import type { LlmAdapter } from '@qywork/ai'
-import type { AgentEvent, ConversationId } from '@qywork/core'
+import { modelContextPolicy } from '@qywork/ai'
+import type { AgentEvent } from '@qywork/core'
 import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
-import { collectSecrets, type ModelRef, resolveModel } from '../../config.ts'
+import { collectSecrets, resolveModel } from '../../config.ts'
 import {
   INSTRUCTION_REMINDER_TOKENS,
   instructionsPrompt,
@@ -14,16 +14,17 @@ import {
   readInstructions,
   runReminder,
 } from '../../instructions/files.ts'
-import { buildSystemPrompt } from '../../prompt.ts'
+import { buildSessionSystemPrompt } from '../../session.ts'
+import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
 import { makePersistence } from '../persistence.ts'
 import { makeToolContext } from '../tool-context.ts'
 import type { SessionState } from '../types.ts'
-import { changedContext, type KnownContext } from './known-context.ts'
+import { changedContext } from './known-context.ts'
 import { recordFinished } from './settle.ts'
-import type { AskState, RunHistory } from './state.ts'
+import type { AskState, RunHistory, TurnPlan } from './state.ts'
 
 export async function* driveLoop(
   session: SessionState,
@@ -32,21 +33,25 @@ export async function* driveLoop(
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { store } = session.opts
   const {
-    adapter,
     compactPercent,
     conversationId,
     effort,
-    known,
     model,
     options,
     profile,
     prompt,
     run,
-    target,
     userMessageId,
   } = ask
-  const { anchor, compacted, history, imagesRejected, preserveAssistantReasoning, videosRejected } =
-    input
+  const {
+    anchor,
+    compacted,
+    history,
+    imagesRejected,
+    preserveAssistantReasoning,
+    previousWirePrefix,
+    videosRejected,
+  } = input
   /*
    * 标题与 `updated_at` 刚被写入，需要广播：不广播时侧栏须等到下次重新获取才更新。
    *
@@ -94,6 +99,7 @@ export async function* driveLoop(
     conversationId,
     workspaceRoot: session.opts.workspaceRoot,
     messageIdUpperBound: run.messageIdUpperBound,
+    summarySink: new RuntimeSink(store, session.opts.content, run.id),
     summarize: makeSummarizer({
       // 与本轮请求使用同一份规格与同一档位。
       profile: () => profile,
@@ -101,14 +107,18 @@ export async function* driveLoop(
       signal: session.opts.signal,
     }),
     preserveAssistantReasoning,
+    pruneOldTurnReasoning: modelContextPolicy(ask.adapter.spec).reasoning.prunableOnRebuild,
   })
 
   // 准备阶段收到的停止由对话循环在第一次请求之前判定，与轮次中途的停止同样以 user_interrupt 结束。
   // 不要在写入 run 行之前提前返回或抛出：用户消息不落库，界面上已显示的消息刷新后消失。
-  for await (const ev of makeLoop(session, target, adapter, conversationId, known, compaction).run({
+  for await (const ev of makeLoop(session, ask, compaction).run({
     runId: run.id,
     history,
     compactPercent,
+    ...(ask.economicSoftCapTokens !== null
+      ? { economicSoftCapTokens: ask.economicSoftCapTokens }
+      : {}),
     ...(effort ? { effort } : {}),
     cacheKey: conversationId,
     ...(userMessageId ? { userMessageId } : {}),
@@ -121,6 +131,7 @@ export async function* driveLoop(
     ...(compacted ? { contextEstimate: compacted } : {}),
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
     ...(videosRejected ? { videosRejected: true as const } : {}),
+    ...(previousWirePrefix ? { previousWirePrefix } : {}),
   })) {
     if (ev.type === 'run.error') ask.failure = { message: ev.message, code: ev.code }
     if (ev.type === 'usage') session.modelUsage.set(run.id, ev.usage)
@@ -146,24 +157,18 @@ export async function* driveLoop(
  */
 export function makeLoop(
   session: SessionState,
-  target: string | ModelRef,
-  adapter: LlmAdapter,
-  conversationId: ConversationId,
-  known: KnownContext,
+  { target, adapter, conversationId, known, assignmentTable }: TurnPlan,
   compaction?: CompactionPort,
 ): AgentLoop {
   // 能力段按已注册的工具名过滤：shell、任务派发、编排、外部工具都按通道注册。
-  const { outputLimitNote, maxOutputTokens } = adapter.spec
-  const tools = session.registry.list()
-  const base = buildSystemPrompt(
-    new Set(tools.map((s) => s.name)),
-    outputLimitNote && maxOutputTokens ? maxOutputTokens : undefined,
-    new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
-  )
-  // 用户提示词排在内置三层之后、角色之前：内置前缀逐字节不变，角色仍是最后一段。
+  // 用户提示词每轮只读取一次：系统提示词中的一节、末尾的重申与每条消息提醒取自同一份正文。
   const instructions = readInstructions()
-  const custom = instructionsPrompt(instructions)
-  const prefix = custom ? `${base}\n\n${custom}` : base
+  const systemPrompt = buildSessionSystemPrompt(
+    session.registry,
+    adapter.spec,
+    session.opts.extraSystem,
+    instructionsPrompt(instructions),
+  )
   const reminder = instructionsReminder(instructions)
   const opening = runReminder(instructions)
   const providerName = resolveModel(session.opts.config, target)?.provider
@@ -171,9 +176,7 @@ export function makeLoop(
     adapter,
     ...(providerName ? { providerName } : {}),
     registry: session.registry,
-    systemPrompt: session.opts.extraSystem
-      ? `${prefix}\n\n## 角色\n\n${session.opts.extraSystem}`
-      : prefix,
+    systemPrompt,
     // 用户提示词随上下文增长在末尾重申；没有正文时不提供。
     ...(reminder ? { reminder: { text: reminder, everyTokens: INSTRUCTION_REMINDER_TOKENS } } : {}),
     // 用户编写的每条消息提醒，每轮开始时附在用户消息之后；没有正文时不提供。
@@ -203,7 +206,7 @@ export function makeLoop(
       await loadExtensionTools(session, adapter.spec.density)
     },
     makeToolContext: (runId, emit) =>
-      makeToolContext(session, runId, emit, target, adapter, conversationId as ConversationId),
+      makeToolContext(session, runId, emit, target, adapter, conversationId, assignmentTable),
     persist: makePersistence(session),
     ...(compaction ? { compaction } : {}),
   })

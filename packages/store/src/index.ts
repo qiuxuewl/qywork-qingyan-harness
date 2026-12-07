@@ -10,6 +10,9 @@
 export { ContentStore, contentPathFor } from './content.ts'
 // 主账本句柄
 export { type RunOwner, Store } from './db.ts'
+export { listConversationAttachmentPaths } from './fork/attachments.ts'
+export { type ForkConversationOptions, forkConversation } from './fork/conversation.ts'
+export { listConversationTreeIds } from './fork/tree.ts'
 // 目标与自动继续：runtime 经由端口提供给工具，server 在 run 结束处判定是否自动继续
 export { createGoal, currentGoal, updateGoal } from './goals.ts'
 // 按需加载的外部工具：runtime 在装配工具表时读取、在 load_tool 成功后写入
@@ -53,8 +56,8 @@ export {
 } from './repos/conversations.ts'
 // 会话读取文件时的内容哈希：写入前的新鲜度校验
 export { fileReadHash, recordFileRead } from './repos/file-reads.ts'
-// 会话历史的整体修改：撤回到一条用户消息之前、截至一条用户消息分叉
-export { forkConversation, rewindConversation } from './repos/history-edit.ts'
+// 会话历史的整体修改：撤回到一条用户消息之前
+export { rewindConversation } from './repos/history-edit.ts'
 // 读写：消息；以用户消息分页的历史页与变更页
 export {
   appendMessage,
@@ -74,6 +77,8 @@ export {
   markProviderRequestSent,
   openProviderRequest,
   providerFinishRates,
+  type RouteCalibrationSample,
+  recentRouteCalibrationSamples,
   recordProviderRequestDiagnostic,
   settleProviderRequest,
 } from './repos/provider-requests.ts'

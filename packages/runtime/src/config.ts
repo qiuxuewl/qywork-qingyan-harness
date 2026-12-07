@@ -19,6 +19,7 @@ import {
   lookupModel,
   type MediaModelSpec,
   type ModelSpec,
+  modelContextPolicy,
   type OffPeakDiscount,
   ProviderError,
   type ProviderProfile,
@@ -33,9 +34,12 @@ import {
   cloudMediaSpecProblem,
   compactPercentOf,
   compactPercentProblems,
+  compactTierOf,
   EFFORT_ORDER,
   type EffortLevel,
   type GenerateOutput,
+  idleCompactionMinTokensOf,
+  idleCompactionMinTokensProblems,
   isChatOutput,
   isCloudMediaKind,
   isMediaKind,
@@ -200,10 +204,18 @@ export interface QyConfig {
    */
   envAllowList?: string[]
   /**
-   * 自动压缩的触发比例，按模型窗口分三档（`core` 的 `COMPACT_TIERS`），整数百分比，缺少的档取 80。
-   * 下一轮开始时生效，一轮之内不变。
+   * 自动压缩的触发比例，按模型窗口分三档（`core` 的 `COMPACT_TIERS`），整数百分比；
+   * 缺省取各档默认值（1M 档为 40，500K 与 256K 档为 80）。下一轮开始时生效，一轮之内不变。
    */
   compactPercent?: CompactPercentSetting
+  /**
+   * 闲时压缩开关。默认关闭（缺省或 false）。开启后，会话闲置超过缓存有效期且占用超过触发阈值时在后台自动压缩。
+   */
+  idleCompaction?: boolean
+  /**
+   * 闲时压缩的触发阈值（token），须为 100,000 至 800,000 之间 50,000 的倍数的整数，缺省为 200,000（20 万）。
+   */
+  idleCompactionMinTokens?: number
 }
 
 /**
@@ -803,6 +815,36 @@ export function compactPercentFor(
   return compactPercentOf(spec.contextWindow, cfg.compactPercent)
 }
 
+/**
+ * 闲时自动压缩的触发阈值（token），后台扫描与闲时压缩入口共用。
+ *
+ * 配置不合法（手工写入配置文件）时抛出错误码为 `invalid_request` 的 `ProviderError`，不改用缺省值。
+ */
+export function idleCompactionMinTokensFor(
+  cfg: QyConfig,
+  provider: ProviderKind = 'openai_chat_completions',
+): number {
+  const problems = idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens)
+  if (problems.length) {
+    throw new ProviderError({
+      code: 'invalid_request',
+      message: `配置文件 ${configPath()} 中的闲时压缩触发阈值不合法：${problems.join('；')}`,
+      provider,
+    })
+  }
+  return idleCompactionMinTokensOf(cfg.idleCompactionMinTokens)
+}
+
+/**
+ * 模型所在档位未由用户显式设置自动压缩比例时，返回阶梯价派生的经济软上限；
+ * 用户已显式设置该档比例或模型无阶梯价时返回 null，不覆盖用户设置。
+ */
+export function defaultEconomicCapFor(cfg: QyConfig, spec: ModelSpec): number | null {
+  const key = compactTierOf(spec.contextWindow).key
+  if (cfg.compactPercent?.[key] !== undefined) return null
+  return modelContextPolicy(spec).economicSoftCapTokens
+}
+
 /** 一次生成请求所需的全部信息。派生值，不落盘。 */
 export interface ResolvedMediaModel {
   /** 接口名，即 `providers` 的键。 */
@@ -1017,6 +1059,9 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   if (cfg.remote !== undefined && typeof cfg.remote !== 'boolean') {
     problems.push('remote 必须是 true 或 false')
   }
+  if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
+    problems.push('idleCompaction 必须是 true 或 false')
+  }
   if (
     cfg.officePython !== undefined &&
     (typeof cfg.officePython !== 'string' || !isAbsolute(cfg.officePython))
@@ -1025,6 +1070,7 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   }
   // 不合法的比例落盘后，每一轮都在启动前以配置错误终止（`compactPercentFor`）。
   problems.push(...compactPercentProblems(cfg.compactPercent))
+  problems.push(...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens))
 
   /*
    * 思考档位必须在词表里。

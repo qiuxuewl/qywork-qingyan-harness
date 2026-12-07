@@ -15,7 +15,6 @@ import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/
 import { dirname, join, parse } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
-  chargeBatchBudget,
   chargeImage,
   chargeVideo,
   deliveryCap,
@@ -223,6 +222,26 @@ async function scanLines(
   return { lines, total, bytes, complete, digest: hasher.digest('hex') }
 }
 
+/** 分行 JSON 的预览只省略单独占一行的长字符串值；相邻字段、行号与原文位置保持不变。 */
+function previewJsonLines(content: string): string {
+  return content
+    .split('\n')
+    .map((line) => {
+      if (line.length < 1024) return line
+      const key = /^\d+\t[ \t]*"(?:[^"\\]|\\.)*"[ \t]*:[ \t]*(?=")/.exec(line.slice(0, 512))?.[0]
+      if (!key || line.length - key.length < 1024) return line
+      const literal = line.slice(key.length).trimEnd().replace(/,$/, '')
+      try {
+        // 同一行还有其他字段时不省略，避免同时隐藏它们的值。
+        if (typeof JSON.parse(literal) !== 'string') return line
+      } catch {
+        return line
+      }
+      return `${key}[长字符串未展开]`
+    })
+    .join('\n')
+}
+
 /** 估算的 token 数：1 万及以上折算为「万」并保留一位小数，与运行上下文中上下文占用的单位一致。 */
 function approxTokens(tokens: number): string {
   return tokens >= 10_000
@@ -312,6 +331,33 @@ function timeRange(args: Record<string, unknown>): { start?: number; end?: numbe
 
 /** `office` 工具处理的文件类型。 */
 const OFFICE_FILE = /\.(docx|dotx|xlsx|xltx|pptx|potx)$/i
+
+/**
+ * 计算磁盘文件的内容版本哈希（十六进制 SHA-256），与 `read_file`、`edit_file`、`write_file`
+ * 及 `read_office` 写入 `file_reads` 的规则一致，供写入校验与同模型父子交接共用。
+ */
+export async function fileVersionHash(abs: string): Promise<string> {
+  if (OFFICE_FILE.test(abs)) {
+    const hasher = new Bun.CryptoHasher('sha256')
+    for await (const chunk of createReadStream(abs)) {
+      hasher.update(chunk as Buffer)
+    }
+    return hasher.digest('hex')
+  }
+  const hashStream = async (chunks: AsyncIterable<string>): Promise<string> => {
+    const hasher = new Bun.CryptoHasher('sha256')
+    for await (const text of chunks) hasher.update(text)
+    return hasher.digest('hex')
+  }
+  const invalid = { found: false }
+  const digest = await hashStream(decodeFile(abs, invalid))
+  const charset = localCharset()
+  if (invalid.found && charset !== 'utf-8') {
+    const again = await hashStream(decodeCodePage(abs, charset)).catch(() => null)
+    if (again !== null) return again
+  }
+  return digest
+}
 
 /**
  * 读取一段视频。使用原生视频还是抽帧由 `agent` 的 `videoDelivery` 按本轮密度（`ctx.density.video`）判定，与发送时使用同一判据：
@@ -445,16 +491,11 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区内一个文件。文本返回带行号的正文；PNG/JPG/GIF/WebP 作为图片返回，' +
-      '长边超过 1568 的图片缩小后发送，回执写明原图与发送尺寸；缩小后细线、描边、残影、小字无法看清，' +
-      '要判断这类细节（含用户截图中圈出的位置）时用 region 按比例截取局部，从原图截取并放大发送；' +
-      'MP4/MOV/WebM/MKV 在当前模型支持视频输入时作为视频返回，否则按时间抽取若干帧作为图片返回，' +
-      '回执写明已查看的时间点与未查看的区间，start/end（秒）指定续读区间；' +
-      'PDF 提取正文后作为文本返回（不保留版式，中文可能出现同形异码，不适用于逐字匹配；没有文字层时返回失败）。' +
-      '修改任何已存在的文件前必须先用本工具读取一次：' +
-      'write_file 和 edit_file 会校验已读取的内容是否仍是磁盘上的最新版本。' +
-      '默认读取整个文件；文件无法整份读取时先返回开头部分与续读位置。' +
-      '指定 offset 或 limit 时，超出上下文剩余空间则返回可容纳的部分与续读位置。读取指定范围时用 offset/limit。',
+      '读取工作区文件。文本带行号，默认按页读取，offset/limit 可指定范围；超出可投递范围时返回可容纳的部分和续读位置。' +
+      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
+      'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
+      'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
+      '修改已有文件前必须先用本工具读取；write_file 和 edit_file 均校验内容仍为最新。',
     parameters: {
       type: 'object',
       properties: {
@@ -649,7 +690,10 @@ export const readFileTool: ToolSpec = withSubject(
       const limit = Math.max(1, rawLimit)
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
-      const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(deliveryCap(ctx)))
+      const cap = deliveryCap(ctx)
+      const defaultPage = args.offset == null && args.limit == null
+      const defaultInlineCap = defaultPage ? firstPageCap(ctx) : cap
+      const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const invalid = { found: false }
       let scan = await scanLines(
         pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
@@ -705,21 +749,22 @@ export const readFileTool: ToolSpec = withSubject(
           .join('\n')
         const end = offset - 1 + n
         const complete = n === slice.length && scan.complete
+        const range = complete
+          ? end < totalLines
+            ? '指定范围已完整返回'
+            : ''
+          : opening
+            ? '先返回开头部分'
+            : '超出上下文剩余空间'
         return {
-          message: complete
-            ? `读取 ${shown}（${n} 行${encodingNote}${end < totalLines ? `，已截断；共 ${totalLines} 行${sizeNote()}` : ''}）`
-            : opening
-              ? `读取 ${shown} 第 ${offset}–${end} 行（共 ${totalLines} 行${encodingNote}${sizeNote()}）。` +
-                `文件较大，先返回开头部分；从 offset=${end + 1} 续读，或用 offset/limit 读取指定范围。`
-              : `读取 ${shown} 第 ${offset}–${end} 行（共 ${totalLines} 行${encodingNote}${sizeNote()}）。` +
-                `超出上下文剩余空间，从 offset=${end + 1} 续读；已读取的段落在压缩时会被折叠，要点写在回复中。`,
+          message: `读取 ${shown}${encodingNote}${range ? `；${range}${sizeNote()}` : ''}`,
           data: {
             content: redactSecrets(numbered, secrets),
             startLine: offset,
             endLine: end,
             totalLines,
             truncated: end < totalLines,
-            ...(complete ? {} : { nextOffset: end + 1 }),
+            ...(end < totalLines ? { nextOffset: end + 1 } : {}),
           },
         }
       }
@@ -737,25 +782,39 @@ export const readFileTool: ToolSpec = withSubject(
        *
        * 行数用二分法按实际结果计量，不要按平均行长估算：行长不均时估算出的行数会超出额度。
        */
-      const whole = firstLines(slice.length)
-      if (scan.complete && chargeBatchBudget(ctx, outcomeTokens(whole, ctx.density)).ok) {
-        markRead()
-        return { status: 'success', ...whole }
+      const opening = defaultInlineCap < cap
+      const whole = firstLines(slice.length, opening)
+      // 在原分页范围内预览，不把省出的空间重新填入更多行。显式行段仍走原文读取路径。
+      const mayPreview = defaultPage && abs.toLowerCase().endsWith('.json')
+      const preview = (part: ReturnType<typeof firstLines>): ToolOutcome | null => {
+        const original = String(part.data.content)
+        const content = previewJsonLines(original)
+        if (content === original) return null
+        const result = {
+          status: 'success' as const,
+          message: `读取 ${shown}${encodingNote}（JSON 预览${sizeNote()}；长字符串未展开，用 offset 指定该行、limit=1 读取原文）`,
+          data: { ...part.data, content, truncated: true, preview: true },
+        }
+        const tokens = outcomeTokens(result, ctx.density)
+        if (tokens > defaultInlineCap || tokens >= outcomeTokens(part, ctx.density)) return null
+        recordBatchSpent(ctx, tokens)
+        // 预览不登记原文哈希，不能据此覆盖未读取的正文。
+        return result
       }
-      const budget = deliveryCap(ctx)
-      const remaining =
-        args.offset === undefined && args.limit === undefined ? firstPageCap(ctx) : budget
-      const opening = remaining < budget
       // 余量连一段都无法容纳时仍返回 `MIN_DELIVERY_BYTES` 以内的整行，不报告失败。
       const fits = (n: number) => {
         const part = firstLines(n, opening)
         return (
-          outcomeTokens(part, ctx.density) <= remaining ||
-          Buffer.byteLength(String(part.data.content)) <= MIN_DELIVERY_BYTES
+          outcomeTokens(part, ctx.density) <= defaultInlineCap ||
+          (!opening && Buffer.byteLength(String(part.data.content)) <= MIN_DELIVERY_BYTES)
         )
       }
-      if (scan.complete && fits(slice.length)) {
-        recordBatchSpent(ctx, outcomeTokens(whole, ctx.density))
+      if (fits(slice.length)) {
+        const compact = !scan.complete && mayPreview && preview(whole)
+        if (compact) return compact
+        const tokens = outcomeTokens(whole, ctx.density)
+        if (opening || (scan.complete && tokens <= cap)) recordBatchSpent(ctx, tokens)
+        else recordCappedSpent(ctx, tokens)
         markRead()
         return { status: 'success', ...whole }
       }
@@ -768,12 +827,25 @@ export const readFileTool: ToolSpec = withSubject(
       }
       if (fit > 0) {
         const part = firstLines(fit, opening)
+        if (mayPreview) {
+          const compact = preview(part)
+          if (compact) return compact
+          // 原分页可能恰好停在第一个长字段之前；此时也要给出该字段的原文位置。
+          if (slice[fit] && slice[fit]!.length >= 1024) {
+            const next = preview(firstLines(fit + 1, opening))
+            if (next) return next
+          }
+        }
         if (opening) recordBatchSpent(ctx, outcomeTokens(part, ctx.density))
         else recordCappedSpent(ctx, outcomeTokens(part, ctx.density))
         markRead()
         return { status: 'success', ...part }
       }
 
+      if (mayPreview) {
+        const compact = preview(firstLines(1, opening))
+        if (compact) return compact
+      }
       // 第一行即超出额度：行偏移无法定位到行中间，因此把该行保存一次，按字节续读。
       const line = redactSecrets(slice[0] ?? '', secrets)
       const message = `读取 ${shown} 第 ${offset} 行（共 ${totalLines} 行）`
@@ -782,6 +854,7 @@ export const readFileTool: ToolSpec = withSubject(
       const result = deliverReadable(ctx, {
         toolName: 'read_file',
         sourceType: 'file:line',
+        ...(opening ? { defaultInlineCap } : {}),
         whole: {
           message,
           data: {
