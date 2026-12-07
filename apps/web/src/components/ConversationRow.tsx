@@ -190,7 +190,11 @@ export function ConversationRow(props: {
       {/* 确认使用弹窗，不在行内就地展开：232px 宽的侧栏无法容纳。 */}
       <ConfirmDialog
         open={armed() !== null}
-        title={armed() === 'delete' ? '删除会话？' : '归档会话？'}
+        title={
+          armed() === 'delete'
+            ? `删除会话「${props.conversation.title || '新对话'}」？`
+            : '归档会话？'
+        }
         message={armed() === 'delete' ? undefined : '归档后无法在界面中恢复。'}
         confirmLabel={armed() === 'delete' ? '删除' : '归档'}
         danger={armed() === 'delete'}

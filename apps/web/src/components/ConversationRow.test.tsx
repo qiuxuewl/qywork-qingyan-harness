@@ -143,6 +143,77 @@ async function confirmDelete(host: HTMLElement) {
   host.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')?.click()
 }
 
+describe('删除确认中的目标会话', () => {
+  test.each([
+    '待删除的会话',
+    '',
+    `https://example.com/${'long-title-'.repeat(30)}标题末尾`,
+    '<img src=x onerror=alert(1)> & "带引号的标题"',
+  ])('右键删除未打开的会话时显示完整标题，取消不删除：%s', async (title) => {
+    let deleted = 0
+    const host = await mountSidebar(() => {
+      deleted += 1
+      return { ok: true }
+    })
+    const store = await import('../lib/store/index.ts')
+    store.setState({
+      conversations: [
+        { ...CONVERSATION, title },
+        {
+          ...CONVERSATION,
+          id: 'cv_current' as ConversationSummary['id'],
+          title: '当前打开的另一条会话',
+        },
+      ],
+      activeConversation: 'cv_current',
+    })
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 2,
+      () => host.textContent ?? '',
+    )
+    host
+      .querySelector('.conv-open')
+      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await waitFor(
+      () => deleteItem(host) !== undefined,
+      () => '右键菜单未展开',
+    )
+    deleteItem(host)?.click()
+    await waitFor(
+      () => host.querySelector('[role="alertdialog"]') !== null,
+      () => '确认框未显示',
+    )
+    const dialog = host.querySelector('[role="alertdialog"]')!
+    const expected = `删除会话「${title || '新对话'}」？`
+    expect(dialog.querySelector('.confirm-title')?.textContent).toBe(expected)
+    expect(dialog.getAttribute('aria-label')).toBe(expected)
+    expect(dialog.querySelector('img')).toBeNull()
+    expect(deleted).toBe(0)
+    expect(store.state.activeConversation).toBe('cv_current')
+
+    dialog.querySelector<HTMLButtonElement>('.btn-ghost')!.click()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(deleted).toBe(0)
+    expect(host.querySelectorAll('.conv-row')).toHaveLength(2)
+  })
+})
+
+test('新建工作区：按钮、弹窗标题与无障碍名称一致', async () => {
+  const host = await mountSidebar(() => ({ ok: true }))
+  const entry = host.querySelector<HTMLButtonElement>('.new-work')!
+  expect(entry.textContent?.trim()).toBe('新建工作区')
+  entry.click()
+  await waitFor(
+    () => host.querySelector('.new-project') !== null,
+    () => '新建工作区弹窗未显示',
+  )
+  const dialog = host.querySelector('.new-project')!
+  expect(dialog.getAttribute('aria-label')).toBe('新建工作区')
+  expect(dialog.querySelector('.confirm-title')?.textContent).toBe('新建工作区')
+  dialog.querySelector<HTMLButtonElement>('.btn-ghost')!.click()
+  expect(host.querySelector('.new-project')).toBeNull()
+})
+
 describe('删除会话的两种失败语义', () => {
   test('会话已删除但空间未回收：行照常消失，提示显示在侧栏既有的提示区域中', async () => {
     const host = await mountSidebar(() => ({

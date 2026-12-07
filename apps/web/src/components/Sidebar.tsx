@@ -40,7 +40,7 @@ import { SquareEntry } from './square/SquareEntry.tsx'
  * （server 的 listConversations 接受 workspaceId，不同根目录对应不同列表）。因此直接列出项目，
  * 会话缩进显示在当前项目下方。
  *
- * **「新建 work」不是「新对话」。** 它打开一个弹窗：项目名称 + 源文件夹（可留空，留空时在数据目录下
+ * **「新建工作区」不是「新对话」。** 它打开一个弹窗：项目名称 + 源文件夹（可留空，留空时在数据目录下
  * 新建）。新建会话是另一项操作，因此该按钮位于项目名旁边，位置本身即说明会话所属的项目。
  *
  * **切换项目不重启服务。** 切换只是更换 `?ws=`（见 `activateWorkspace`），因为服务端不保存进程级的
@@ -187,7 +187,7 @@ export function Sidebar(props: { onClose?: () => void }) {
   }
 
   /**
-   * 新建 work 使用弹窗，不直接打开目录选择器。
+   * 新建工作区使用弹窗，不直接打开目录选择器。
    *
    * 直接打开选择器时，项目只能对应一个已存在的目录：名称只能取目录名，
    * 也无法先新建空目录。弹窗将两者分开：名称属于项目，路径是项目所在的位置。
@@ -221,13 +221,13 @@ export function Sidebar(props: { onClose?: () => void }) {
       </header>
 
       {/* 头部下方的固定区域，不进入滚动区。
-          「新建 work」是左栏中唯一的新建项目入口，放入滚动区时，会话增多后
+          「新建工作区」是左栏中唯一的新建项目入口，放入滚动区时，会话增多后
           它会移出视野，用户会误认为该功能已移除。
           切换失败的提示同理：它对应刚点击的按钮，必须与按钮放在一起。 */}
       <div class="sidebar-lead">
         <button class="new-work" type="button" onClick={() => setCreating(true)}>
           <IconPlus size={14} />
-          新建 work
+          新建工作区
         </button>
 
         {/* 失败要有终态：选择目录被拒绝、切换失败都在此处显示，不静默丢弃。 */}
@@ -347,7 +347,7 @@ export function Sidebar(props: { onClose?: () => void }) {
         </ul>
       </footer>
 
-      {/* 新建 work：项目名称 + 源文件夹（可留空，留空时新建默认工作区）。 */}
+      {/* 新建工作区：项目名称 + 源文件夹（可留空，留空时新建默认工作区）。 */}
       <NewProjectDialog
         open={creating()}
         canPickFolder={desktop}

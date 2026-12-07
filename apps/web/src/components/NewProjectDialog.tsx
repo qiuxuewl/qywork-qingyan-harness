@@ -4,7 +4,7 @@ import { holdOverlay, pickWorkspace, type WorkspaceInput } from '../lib/store/in
 import { IconFolder, IconPlus } from './Icons.tsx'
 
 /**
- * 新建 work。
+ * 新建工作区。
  *
  * **使用弹窗，而不是直接打开目录选择器。** 点击后直接弹出系统目录选择器时，「项目」只能等于「一个已经
  * 存在的目录」：名称只能取目录名，也无法先新建空目录再开始。此处把两件事分开：**名称属于项目，
@@ -92,8 +92,8 @@ export function NewProjectDialog(props: {
     <Show when={props.open}>
       <button class="backdrop-close" type="button" aria-label="取消" onClick={props.onClose} />
       <div class="sheet-backdrop pass-through">
-        <div class="new-project" role="dialog" aria-modal="true" aria-label="新建 work">
-          <h2 class="confirm-title">新建 work</h2>
+        <div class="new-project" role="dialog" aria-modal="true" aria-label="新建工作区">
+          <h2 class="confirm-title">新建工作区</h2>
 
           <label class="np-field">
             <span class="np-label">项目名称</span>

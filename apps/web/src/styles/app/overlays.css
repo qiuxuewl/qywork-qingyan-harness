@@ -157,6 +157,7 @@
   font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 /* 边界声明不折叠、不降低对比度（B7）：它不是解释，而是本次操作的后果。 */
 .confirm-message {
