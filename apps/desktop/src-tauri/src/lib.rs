@@ -22,6 +22,8 @@ pub mod desktop;
 #[cfg(target_os = "linux")]
 mod edge_resize;
 mod exit;
+#[cfg(windows)]
+mod file_drop;
 mod hostkey;
 mod logfile;
 mod pet;
@@ -257,6 +259,15 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
         Some(dir) => window.data_directory(dir),
         None => window,
     };
+    // 以管理员身份运行时系统不投递 OLE 拖放，改由主窗口接收 `WM_DROPFILES`，见 `file_drop.rs`。
+    #[cfg(windows)]
+    let elevated = file_drop::elevated();
+    #[cfg(windows)]
+    let window = if elevated {
+        window.drag_and_drop(false).disable_drag_drop_handler()
+    } else {
+        window
+    };
     let window = window.build()?;
 
     // `build()` 返回 Ok 不代表窗口存在：运行时把创建失败写入日志后仍返回 Ok。
@@ -282,6 +293,10 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
 
     #[cfg(windows)]
     extend_frame_for_shadow(&window);
+    #[cfg(windows)]
+    if elevated {
+        file_drop::attach(&window);
+    }
 
     #[cfg(desktop)]
     if let Some(main) = app.get_window("main") {

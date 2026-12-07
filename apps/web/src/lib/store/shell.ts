@@ -84,7 +84,8 @@ export function tauriEmitTo(label: string, event: string, payload: unknown): Pro
  * 拖放的接收方（输入区、画布区）：按落点交给命中测试为真的接收方。两个来源：
  *
  * - 系统拖入的文件：Tauri 的 `drag_drop_handler_enabled` 默认为真，系统拖放被外壳截获，HTML5 的 `ondrop` 在桌面端不触发，
- *   外壳 emit 的载荷中是绝对路径。
+ *   外壳 emit 的载荷中是绝对路径。Windows 上外壳以管理员身份运行时系统不投递这组事件，外壳改发 `FILE_DROP_EVENT`
+ *   （`apps/desktop/src-tauri/src/file_drop.rs`）：载荷相同，只有落下的一次，没有拖动经过时的位置。
  * - 从文件树拖出的工作区文件：由文件树以指针事件实现（`side-panel/tree-drag.ts`），经 `hoverDropSinks` 与 `dropFile` 投递。
  *   不要改用 HTML5 拖放：外壳截获拖放时，Windows 上页面内部的 HTML5 拖放同样不触发 `drop` 事件。
  *
@@ -136,6 +137,9 @@ function dropClientPosition(position: { x: number; y: number } | undefined) {
   return { x: position.x / scale, y: position.y / scale }
 }
 
+/** 外壳以管理员身份运行时发出的文件落下事件，名称与外壳的 `file_drop.rs` 一致。 */
+const FILE_DROP_EVENT = 'qywork://file-drop'
+
 /**
  * 只在桌面外壳中监听：系统拖放只由外壳发出。手机与浏览器中的界面同样登记接收方，在此处监听会得到
  * 三个无人处理的拒绝。
@@ -150,11 +154,13 @@ function wireShellDrop(): void {
   void tauriListen<DropPayload>('tauri://drag-leave', () => {
     hoverDropSinks(null)
   })
-  void tauriListen<DropPayload>('tauri://drag-drop', (pl) => {
+  const dropped = (pl: DropPayload) => {
     hoverDropSinks(null)
     const pos = dropClientPosition(pl.position)
     if (!pos) return
     const target = [...dropSinks].find((sink) => sink.hit(pos))
     target?.paths(pl.paths ?? [], pos)
-  })
+  }
+  void tauriListen<DropPayload>('tauri://drag-drop', dropped)
+  void tauriListen<DropPayload>(FILE_DROP_EVENT, dropped)
 }

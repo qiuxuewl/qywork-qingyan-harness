@@ -753,6 +753,59 @@ describe('仅子 agent 运行中时主按钮仍是停止', () => {
   })
 })
 
+describe('系统拖入的文件', () => {
+  /**
+   * 原始失败形状：把文件拖到输入框，期望输入框中出现该文件的路径，实际只成为附件，正文没有变化；
+   * 外壳以管理员身份运行时系统不投递 Tauri 的拖放事件，没有任何反应。
+   */
+  test('路径写入正文而不成为附件；管理员模式下外壳另发的事件走同一处理', async () => {
+    const store = await import('../lib/store/index.ts')
+    const g = globalThis as Record<string, unknown>
+    const callbacks: ((raw: unknown) => void)[] = []
+    const listeners = new Map<string, (raw: unknown) => void>()
+    g.__TAURI_INTERNALS__ = {
+      metadata: { currentWebview: { label: 'main' } },
+      transformCallback: (cb: (raw: unknown) => void) => callbacks.push(cb) - 1,
+      invoke: async (cmd: string, args?: { event?: string; handler?: number }) => {
+        if (
+          cmd === 'plugin:event|listen' &&
+          args?.event !== undefined &&
+          args.handler !== undefined
+        ) {
+          const cb = callbacks[args.handler]
+          if (cb) listeners.set(args.event, cb)
+        }
+        return null
+      },
+    }
+    store.setState({ activeConversation: 'cv_drop_paths' })
+    const { dispose, host, textarea } = await mountComposer(false)
+    try {
+      await Promise.resolve()
+      const drop = (event: string, paths: string[]) => {
+        listeners.get(event)?.({ payload: { paths, position: { x: 0, y: 0 } } })
+      }
+      expect([...listeners.keys()].sort()).toEqual([
+        'qywork://file-drop',
+        'tauri://drag-drop',
+        'tauri://drag-leave',
+        'tauri://drag-over',
+      ])
+
+      drop('tauri://drag-drop', ['D:\\资料\\需求 文档.md', 'D:\\资料\\图'])
+      expect(textarea.value).toBe('"D:\\资料\\需求 文档.md" D:\\资料\\图 ')
+      expect(host.querySelectorAll('.attach-row.pending [data-tip]')).toHaveLength(0)
+
+      drop('qywork://file-drop', ['D:\\b.txt'])
+      expect(textarea.value).toBe('"D:\\资料\\需求 文档.md" D:\\资料\\图 D:\\b.txt ')
+    } finally {
+      dispose()
+      delete g.__TAURI_INTERNALS__
+      store.setState({ activeConversation: null })
+    }
+  })
+})
+
 describe('撤回后放回输入框的附件', () => {
   /** 原始失败形状：撤回一条带附件的消息，输入框只恢复正文，附件须重新选择。 */
   test('一次性投递的附件并入待发送的附件，投递的信号随即清空', async () => {

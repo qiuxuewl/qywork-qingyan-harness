@@ -2,6 +2,7 @@ import type { Attachment, FollowUp } from '@qywork/core'
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
 import { buildCommands, type Command, matchSlash } from '../lib/commands.ts'
 import { matchesMention, mentionQuery, replaceMention } from '../lib/composer-suggestions.ts'
+import { insertAt, pathsText } from '../lib/drop-paths.ts'
 import { composing } from '../lib/input/composing.ts'
 import { touchPrimary } from '../lib/long-press.ts'
 import { sessionSignal } from '../lib/session.ts'
@@ -311,8 +312,10 @@ export function Composer(props: { empty: boolean }) {
   })
 
   /**
-   * 把输入区登记为拖放的接收方：命中测试使用输入区的矩形。系统拖入的文件与从文件树拖入的文件都作为附件，
-   * 以路径引用，不传输字节；后者按工作区换算为绝对路径。
+   * 把输入区登记为拖放的接收方：命中测试使用输入区的矩形。
+   * - 系统拖入的文件与文件夹：把绝对路径写入正文的光标处（输入框没有焦点时写在末尾），不作为附件。
+   *   文件夹不能作为附件，而路径写在正文中时两者写法相同，并可以写在句子中间。
+   * - 从文件树拖入的文件：作为附件，以路径引用，不传输字节，按工作区换算为绝对路径。
    * 机制以及不使用 HTML5 `ondrop` 的原因，见 `registerDropSink` 的注释。
    */
   onMount(() => {
@@ -322,7 +325,19 @@ export function Composer(props: { empty: boolean }) {
         return !!r && pos.x >= r.left && pos.x <= r.right && pos.y >= r.top && pos.y <= r.bottom
       },
       over: setDragOver,
-      paths: (paths) => takePaths(paths),
+      paths: (paths) => {
+        const focused = document.activeElement === ta
+        const start = focused ? ta.selectionStart : text().length
+        const end = focused ? ta.selectionEnd : text().length
+        const next = insertAt(text(), start, end, pathsText(paths))
+        if (next.text === text()) return
+        setText(next.text)
+        ta.focus()
+        queueMicrotask(() => {
+          ta.setSelectionRange(next.caret, next.caret)
+          autosize()
+        })
+      },
       file: (path) => takePaths([absPath(path)]),
     })
     onCleanup(unregister)
