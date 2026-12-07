@@ -111,6 +111,65 @@ describe('workflow 调用判别', () => {
     })
   })
 
+  /**
+   * 原始失败形状：三个并行节点之后没有检查点，整张图以「节点 images 后面没有检查点，无法验收」被拒绝，
+   * 界面留下一张失败卡片，模型须重新提交同一张图。
+   */
+  test('最后一批子 agent 节点之后没有检查点时，在末尾补入一个依赖这些节点的检查点', () => {
+    const got = parseWorkflowCall({
+      goal: '做完',
+      nodes: [
+        { id: 'images', name: 'images', task: '处理图片' },
+        { id: 'docs', name: 'docs', task: '处理文档' },
+        { id: 'video', name: 'video', task: '处理视频' },
+      ],
+    })
+    const added = {
+      id: 'review',
+      kind: 'checkpoint' as const,
+      label: CHECKPOINT_LABEL,
+      needs: ['images', 'docs', 'video'],
+    }
+    expect(got.ok && got.addedCheckpoint).toEqual(added)
+    expect(got.ok && got.call.kind === 'start' && got.call.nodes.at(-1)).toEqual(added)
+    expect(got.ok && got.call.kind === 'start' && got.call.nodes).toHaveLength(4)
+  })
+
+  test('补入的检查点只依赖末端节点，位于已有检查点的下游；id 被占用时取带序号的名称', () => {
+    const got = parseWorkflowCall({
+      goal: '做完',
+      nodes: [
+        { id: 'review', name: 'a', task: '第一批' },
+        { id: 'cp', kind: 'checkpoint', needs: ['review'] },
+        { id: 'b', name: 'b', task: '第二批', needs: ['cp'] },
+        { id: 'c', name: 'c', task: '第二批的后续', needs: ['b'] },
+      ],
+    })
+    // b 经 c 到达检查点，补入的检查点只依赖 c；`review` 已是节点 id。
+    expect(got.ok && got.addedCheckpoint).toEqual({
+      id: 'review-2',
+      kind: 'checkpoint',
+      label: CHECKPOINT_LABEL,
+      needs: ['c'],
+    })
+  })
+
+  test('每个子 agent 节点之后都已有检查点时不补入，两次解析同一份参数的结果相同', () => {
+    const complete = {
+      goal: '做完',
+      nodes: [
+        { id: 'a', name: 'a', task: '先做' },
+        { id: 'cp', kind: 'checkpoint', needs: ['a'] },
+      ],
+    }
+    const got = parseWorkflowCall(complete)
+    expect(got.ok && got.addedCheckpoint).toBeUndefined()
+    expect(got.ok && got.call.kind === 'start' && got.call.nodes).toHaveLength(2)
+    // 账本中的图由同一份参数重新解析，补入的检查点必须相同。
+    const missing = { goal: '做完', nodes: [{ id: 'a', name: 'a', task: '先做' }] }
+    expect(parseWorkflowCall(missing)).toEqual(parseWorkflowCall(missing))
+  })
+
   test('兼容端把可空字段写为 "null" 时仍按首次派发解析', () => {
     expect(
       parseWorkflowCall({
@@ -124,6 +183,7 @@ describe('workflow 调用判别', () => {
             role: 'null',
             subagent: 'null',
           },
+          { id: 'cp', kind: 'checkpoint', label: '审查', needs: ['a'] },
         ],
         workflowId: 'null',
         checkpointId: 'null',
@@ -136,7 +196,10 @@ describe('workflow 调用判别', () => {
       call: {
         kind: 'start',
         goal: '做完',
-        nodes: [{ id: 'a', kind: 'subagent', target: { kind: 'temp', name: 'a' }, task: '先做' }],
+        nodes: [
+          { id: 'a', kind: 'subagent', target: { kind: 'temp', name: 'a' }, task: '先做' },
+          { id: 'cp', kind: 'checkpoint', label: '审查', needs: ['a'] },
+        ],
         maxConcurrent: DEFAULT_MAX_CONCURRENT,
       },
     })
@@ -252,12 +315,13 @@ describe('workflow 调用判别', () => {
             provider: '官方/兼容',
             model: 'anthropic/claude-opus-5',
           },
+          { id: 'cp', kind: 'checkpoint', needs: ['a'] },
         ],
       }),
     ).toMatchObject({
       ok: true,
       call: {
-        nodes: [{ provider: '官方/兼容', model: 'anthropic/claude-opus-5' }],
+        nodes: [{ provider: '官方/兼容', model: 'anthropic/claude-opus-5' }, { id: 'cp' }],
       },
     })
     expect(
@@ -272,9 +336,12 @@ describe('workflow 调用判别', () => {
     expect(
       parseWorkflowCall({
         goal: '做完',
-        nodes: [{ id: 'a', name: 'a', task: '先做', effort: 'xhigh' }],
+        nodes: [
+          { id: 'a', name: 'a', task: '先做', effort: 'xhigh' },
+          { id: 'cp', kind: 'checkpoint', needs: ['a'] },
+        ],
       }),
-    ).toMatchObject({ ok: true, call: { nodes: [{ effort: 'xhigh' }] } })
+    ).toMatchObject({ ok: true, call: { nodes: [{ effort: 'xhigh' }, { id: 'cp' }] } })
     expect(
       parseWorkflowCall({
         goal: '做完',
@@ -342,7 +409,6 @@ describe('workflow 投影', () => {
           nodes: [
             { id: 'a', name: 'a', task: '做 A' },
             { id: 'cp', kind: 'checkpoint', label: '审查', needs: ['a'] },
-            { id: 'b', name: 'b', task: '做 B', needs: ['cp'] },
           ],
         },
         status: 'success',
@@ -372,10 +438,10 @@ describe('workflow 投影', () => {
         status: 'success',
         outcome: outcome({
           workflowId: 'wf1',
-          dispatched: ['b'],
+          dispatched: [],
           review: { checkpointId: 'cp', decision: 'approve', note: '通过' },
         }),
-        nodes: { b: cell({ label: 'B', output: '完成' }) },
+        nodes: {},
       },
     ]
     const folded = foldWorkflow(records, 'wf1')

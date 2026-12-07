@@ -141,7 +141,10 @@ export interface WorkflowProjection {
   approvals: Record<string, string>
 }
 
-export type WorkflowParseResult = { ok: true; call: WorkflowCall } | { ok: false; error: string }
+/** `addedCheckpoint`：首次派发的图末尾没有检查点时由解析补入的一个（`withTerminalCheckpoint`）。 */
+export type WorkflowParseResult =
+  | { ok: true; call: WorkflowCall; addedCheckpoint?: WorkflowCheckpointNode }
+  | { ok: false; error: string }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 const nullish = (value: unknown): boolean =>
@@ -226,6 +229,39 @@ function needsOf(value: unknown): string[] | null {
   if (!Array.isArray(structured)) return null
   const out = structured.map(wireText)
   return out.every(Boolean) ? out : null
+}
+
+/** 补入的末尾检查点的 id；已被图中的节点占用时依次取带序号的名称。 */
+const TERMINAL_CHECKPOINT_ID = 'review'
+
+/**
+ * 图的末尾缺少检查点时应补入的一个；每个子 agent 节点之后都已有检查点时返回 null。
+ *
+ * 每个子 agent 节点的结果都须经当前会话的检查点验收（`team` 的 `validatePlan`）。模型提交的图中，
+ * 最后一批并行节点之后没有检查点是常见的写法：2026-12-07 一份本机账本的 127 次调用中 5 次因此被整张拒绝，
+ * 界面留下一张失败卡片，模型须重新提交同一张图。这类图的含义没有歧义，补入一个依赖这些节点的检查点即可执行。
+ *
+ * 只处理「其后没有任何检查点」的节点。检查点取这些节点中没有被同类节点依赖的末端：其余的经末端到达检查点。
+ * 会绕过已有检查点的分支、并行的检查点仍由 `validatePlan` 拒绝，不在此处改写。
+ *
+ * 结果只由节点清单决定：账本中的图由同一份参数重新解析（`foldWorkflow`），两次解析必须得到同一个检查点。
+ */
+function terminalCheckpointFor(nodes: readonly WorkflowNode[]): WorkflowCheckpointNode | null {
+  const isCheckpoint = (node: WorkflowNode) => node.kind === 'checkpoint'
+  const checkpoints = nodes.filter(isCheckpoint)
+  const pending = nodes.filter(
+    (node) =>
+      !isCheckpoint(node) &&
+      !checkpoints.some((checkpoint) => ancestorOf(nodes, node.id, checkpoint.id)),
+  )
+  if (pending.length === 0) return null
+  const tails = pending.filter((node) => !pending.some((other) => other.needs?.includes(node.id)))
+  // 依赖成环时没有末端，交给 `validatePlan` 报告循环依赖。
+  if (tails.length === 0) return null
+  const taken = new Set(nodes.map((node) => node.id))
+  let id = TERMINAL_CHECKPOINT_ID
+  for (let n = 2; taken.has(id); n += 1) id = `${TERMINAL_CHECKPOINT_ID}-${n}`
+  return { id, kind: 'checkpoint', label: CHECKPOINT_LABEL, needs: tails.map((node) => node.id) }
 }
 
 /** strict wire 会补全 null；部分兼容端会补全 "null" 或把结构化值再次 JSON 编码。 */
@@ -325,7 +361,12 @@ export function parseWorkflowCall(args: Record<string, unknown>): WorkflowParseR
         ...(effort ? { effort } : {}),
       })
     }
-    return { ok: true, call: { kind: 'start', goal, nodes, maxConcurrent } }
+    const added = terminalCheckpointFor(nodes)
+    return {
+      ok: true,
+      call: { kind: 'start', goal, nodes: added ? [...nodes, added] : nodes, maxConcurrent },
+      ...(added ? { addedCheckpoint: added } : {}),
+    }
   }
 
   for (const key of ['goal', 'nodes', 'maxConcurrent']) {

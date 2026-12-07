@@ -25,7 +25,9 @@ export const workflowTool: ToolSpec = {
     '（让指定的节点在其原有子会话中继续，只发送修订指令与最新上游产出），批准之后仍可 revise。' +
     '两种调用各自的参数：首次派发只带 goal、nodes、maxConcurrent；审查只带 workflowId、checkpointId、decision、note、revisions。' +
     'checkpoint 的连接方式：并行的子 agent 节点共用一个 checkpoint（needs 列出全部这些节点），而不是每个节点各连接一个；' +
-    'checkpoint 之间串成一条链；每个子 agent 节点都要位于某个 checkpoint 的上游。不符合该规则的图在加载期被拒绝。' +
+    'checkpoint 之间串成一条链；每个子 agent 节点都要位于某个 checkpoint 的上游。' +
+    '最后一批子 agent 节点之后没有 checkpoint 时，系统在图的末尾补入一个依赖这些节点的 checkpoint，其 id 写在返回结果中；' +
+    '其余不符合该规则的图在加载期被拒绝。' +
     '子 agent 节点的目标由填写的字段决定：填 role 按角色新建，填 cli 派给外部 CLI，只填 name 新建临时子 agent，填 subagent 指向本会话已有的子 agent，' +
     '这几项只填写其中一项；checkpoint 节点的 kind 填 checkpoint。',
   parameters: {
@@ -154,9 +156,13 @@ export const workflowTool: ToolSpec = {
     if (res.error) return { status: 'failure', message: `该图无法执行：${res.error}` }
     if (!res.transition) return { status: 'failure', message: 'Workflow 没有返回状态转移' }
 
+    const added = parsed.addedCheckpoint
     return {
       status: 'success',
-      message: transitionMessage(res.transition, res.completed === true),
+      message:
+        (added
+          ? `节点 ${added.needs.join('、')} 之后没有 checkpoint，已在图的末尾补入 checkpoint ${added.id}。`
+          : '') + transitionMessage(res.transition, res.completed === true),
       data: { ...res.transition } as unknown as Record<string, unknown>,
     }
   },

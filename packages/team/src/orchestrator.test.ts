@@ -6,7 +6,12 @@
  * 该侧由 `server/delegate.test.ts` 覆盖。
  */
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_MAX_CONCURRENT, type NodeState, type SubagentTarget } from '@qywork/core'
+import {
+  DEFAULT_MAX_CONCURRENT,
+  type NodeState,
+  parseWorkflowCall,
+  type SubagentTarget,
+} from '@qywork/core'
 import { type AdvanceInput, advance, validatePlan } from './orchestrator.ts'
 import type { PlanNode } from './types.ts'
 
@@ -138,6 +143,38 @@ describe('计划校验', () => {
         KNOWN,
       ),
     ).toThrow(/节点 b 后面没有检查点/)
+  })
+
+  /**
+   * 模型提交的图经 `parseWorkflowCall` 进入校验：末尾缺少检查点的图由解析补入一个，不再以本条规则被拒绝。
+   * 原始失败形状：三个并行节点之后没有检查点，整张图以「节点 images 后面没有检查点，无法验收」被拒绝。
+   */
+  test('解析补入末尾检查点之后的图通过校验；绕过已有检查点的分支仍被拒绝', () => {
+    const parsed = parseWorkflowCall({
+      goal: '做完',
+      nodes: [
+        { id: 'images', name: 'images', task: '处理图片' },
+        { id: 'docs', name: 'docs', task: '处理文档' },
+        { id: 'video', name: 'video', task: '处理视频' },
+      ],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok || parsed.call.kind !== 'start') return
+    const completed = parsed.call.nodes
+    expect(() => validatePlan(completed, KNOWN)).not.toThrow()
+
+    const bypass = parseWorkflowCall({
+      goal: '做完',
+      nodes: [
+        { id: 'a', name: 'a', task: '第一批' },
+        { id: 'b', name: 'b', task: '与第一批并行，但不经过检查点' },
+        { id: 'cp', kind: 'checkpoint', needs: ['a'] },
+      ],
+    })
+    expect(bypass.ok).toBe(true)
+    if (!bypass.ok || bypass.call.kind !== 'start') return
+    const branching = bypass.call.nodes
+    expect(() => validatePlan(branching, KNOWN)).toThrow()
   })
 
   test('不允许有分支绕过主会话检查点', () => {

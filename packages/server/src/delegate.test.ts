@@ -1666,6 +1666,38 @@ describe('图按事件推进', () => {
    * 解析目标需要 await（读取角色库、探测 CLI）。在此期间另一个节点执行完毕会重新推进一次，
    * 而此时该节点在账本中尚无状态：推进器会再次派发它，同一节点因此有两个子 agent。
    */
+  /**
+   * 原始失败形状：三个并行节点之后没有检查点，整张图以「节点 images 后面没有检查点，无法验收」被拒绝，
+   * 没有任何节点开始执行。
+   */
+  test('并行节点之后没有检查点的图照常执行，节点全部返回后到达补入的检查点', async () => {
+    const parent = conversation()
+    router = byTask({ 处理图片: '图片完成', 处理文档: '文档完成', 处理视频: '视频完成' })
+    const args = {
+      goal: '三项并行',
+      maxConcurrent: 3,
+      nodes: [
+        { id: 'images', name: 'images', task: '处理图片' },
+        { id: 'docs', name: 'docs', task: '处理文档' },
+        { id: 'video', name: 'video', task: '处理视频' },
+      ],
+    }
+    const runId = run(parent, 'wf-no-checkpoint')
+    const { result } = await invoke(parent, runId, 1, args, parsedStart(args))
+
+    expect(result.ok).toBe(true)
+    expect(result.error).toBeUndefined()
+    expect(result.transition?.dispatched).toEqual(['images', 'docs', 'video'])
+    await until(() => receipts.some((r) => r.content.includes('检查点')), '检查点回执')
+    const receipt = receipts.find((r) => r.content.includes('检查点'))!
+    expect(receipt.origin).toBe('workflow')
+    // 回执的末行给出补入的检查点 id，供当前会话 approve 或 revise。
+    expect(receipt.content).toContain('review')
+    for (const output of ['图片完成', '文档完成', '视频完成']) {
+      expect(receipt.content).toContain(output)
+    }
+  })
+
   test('推进返回时已派发的节点在账本中已是 working', async () => {
     const parent = conversation()
     const slow = gate()
