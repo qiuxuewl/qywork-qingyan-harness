@@ -10,6 +10,7 @@ import {
   updateSchedule,
   workspace,
 } from '../lib/store/index.ts'
+import { createConfirm } from './confirm-target.tsx'
 import { IconTrash } from './Icons.tsx'
 import { LoadState } from './settings/LoadState.tsx'
 
@@ -58,6 +59,13 @@ export function SchedulesPanel() {
     }
   }
 
+  /** 删除一个定时任务之前的确认。 */
+  const removal = createConfirm<{ id: string; title: string }>({
+    title: (s) => `删除定时任务「${s.title}」？`,
+    confirmLabel: '删除',
+    run: (s) => void act(s.id, () => deleteSchedule(s.id)),
+  })
+
   return (
     <div class="settings-form">
       {/* 使用 `loaded()` 而不是 `data()`：增删改之后需重新获取，重新获取期间保留上一次的结果；
@@ -100,7 +108,7 @@ export function SchedulesPanel() {
                       type="button"
                       aria-label={`删除 ${s.title}`}
                       disabled={busy() === s.id}
-                      onClick={() => void act(s.id, () => deleteSchedule(s.id))}
+                      onClick={() => removal.ask({ id: s.id, title: s.title })}
                     >
                       <IconTrash size={13} />
                     </button>
@@ -143,6 +151,8 @@ export function SchedulesPanel() {
           </>
         )}
       </Show>
+
+      <removal.Dialog />
     </div>
   )
 }

@@ -314,6 +314,7 @@ test('生成模型默认取目录协议，接入方式可独立保存，删除�
     expect(Object.keys(qwen()?.media ?? {})).toEqual(['qwen-image-3.0'])
 
     fire(row()!.querySelector<HTMLButtonElement>('.icon-btn')!, 'click')
+    fire(document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!, 'click')
     expect(qwen()?.media).toEqual({})
     // 该类别已清空：默认模型一并删除，否则服务端会以「默认指向已删模型」拒绝保存。
     expect(config()?.mediaDefaults).toBeUndefined()

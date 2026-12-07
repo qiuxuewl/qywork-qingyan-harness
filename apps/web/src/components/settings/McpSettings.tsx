@@ -12,6 +12,7 @@ import {
   type Scope,
   workspace,
 } from '../../lib/store/index.ts'
+import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
 import { EmptyBox, EntryCard, Section } from './Page.tsx'
@@ -97,6 +98,13 @@ export default function McpSettings() {
       setBusy(false)
     }
   }
+
+  /** 删除一个 MCP 服务之前的确认：配置随即从该层的 `mcp.json` 中移除。 */
+  const removal = createConfirm<{ name: string; scope: Scope }>({
+    title: (s) => `删除 MCP 服务「${s.name}」？`,
+    confirmLabel: '删除',
+    run: (s) => void remove(s.name, s.scope),
+  })
 
   const servers = () => (loaded(data)?.servers ?? []).filter((s) => s.scope === scope())
 
@@ -203,7 +211,7 @@ export default function McpSettings() {
                         <DeleteButton
                           name={s.name}
                           disabled={busy()}
-                          onDelete={() => void remove(s.name, s.scope)}
+                          onDelete={() => removal.ask({ name: s.name, scope: s.scope })}
                         />
                       }
                     >
@@ -242,7 +250,7 @@ export default function McpSettings() {
                         <DeleteButton
                           name={c.name}
                           disabled={busy()}
-                          onDelete={() => void remove(c.name, c.scope)}
+                          onDelete={() => removal.ask({ name: c.name, scope: c.scope })}
                         />
                       }
                     >
@@ -268,6 +276,8 @@ export default function McpSettings() {
               </div>
             </Section>
           </Show>
+
+          <removal.Dialog />
 
           <Show when={error()}>{(e) => <p class="settings-notices bad">{e()}</p>}</Show>
         </>

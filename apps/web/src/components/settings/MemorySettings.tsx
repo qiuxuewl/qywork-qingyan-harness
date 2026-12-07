@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
 import { deleteMemory, extensionsRevision, loadMemory, type Scope } from '../../lib/store/index.ts'
+import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
 import { MemoryEditor } from './MemoryEditor.tsx'
@@ -45,6 +46,17 @@ export default function MemorySettings() {
       setBusy(false)
     }
   }
+
+  /** 删除一条记忆之前的确认：文件随即删除，无法恢复。 */
+  const removal = createConfirm<{ key: string; scope: Scope }>({
+    title: (e) => `删除记忆「${e.key}」？`,
+    confirmLabel: '删除',
+    run: (e) =>
+      void run(async () => {
+        await deleteMemory(e.key, e.scope)
+        await refetch()
+      }),
+  })
 
   /**
    * 本页的操作按钮。路径行与空状态框共用同一份定义：两处分别编写时容易只修改
@@ -104,12 +116,7 @@ export default function MemorySettings() {
                               aria-label={`删除记忆 ${e.key}`}
                               data-tip="删除"
                               disabled={busy()}
-                              onClick={() =>
-                                void run(async () => {
-                                  await deleteMemory(e.key, e.scope)
-                                  await refetch()
-                                })
-                              }
+                              onClick={() => removal.ask(e)}
                             >
                               <IconTrash size={13} />
                             </button>
@@ -134,6 +141,8 @@ export default function MemorySettings() {
               />
             )}
           </Show>
+
+          <removal.Dialog />
 
           <Show when={error()}>{(msg) => <p class="settings-notices bad">{msg()}</p>}</Show>
         </>

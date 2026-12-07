@@ -150,6 +150,12 @@ test('连接失败的服务只渲染一张卡片，不显示空态框，且可�
     expect(list[0]?.deleteBtn).not.toBeNull()
 
     click(list[0]?.deleteBtn as HTMLButtonElement)
+    // 删除先经过确认框，标题写明被删除的服务；确认之前不发出请求。
+    expect(document.querySelector('.confirm-dialog .confirm-title')?.textContent).toBe(
+      '删除 MCP 服务「broken」？',
+    )
+    expect(page.calls.some((c) => c.method === 'DELETE')).toBe(false)
+    click(document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!)
     expect(await until(() => page.cards().length === 0)).toBe(true)
     expect(
       page.calls.some((c) => c.method === 'DELETE' && c.path === '/api/mcp/broken?scope=global'),
@@ -258,6 +264,7 @@ test('删除失败时显示报错且保留原卡片', async () => {
   )
   try {
     click(page.cards()[0]?.deleteBtn as HTMLButtonElement)
+    click(document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!)
     expect(await until(() => page.notices().length === 1)).toBe(true)
     expect(page.notices()[0]).toContain('mcp.json 无法解析')
     expect(page.cards()).toHaveLength(1)

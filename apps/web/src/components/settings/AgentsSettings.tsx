@@ -9,6 +9,7 @@ import {
   loadTeamRaw,
   saveTeamRaw,
 } from '../../lib/store/index.ts'
+import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
 import { EmptyBox, EntryCard, Section } from './Page.tsx'
@@ -78,6 +79,17 @@ export default function AgentsSettings() {
    * `mutate` 返回一句说明表示本次修改被拒绝，返回 null 表示修改成功。
    * 拒绝必须发生在写入磁盘之前：写入后再报错，结果是报告失败但修改已经生效。
    */
+  /** 删除一个角色之前的确认。 */
+  const removal = createConfirm<{ id: string; name: string }>({
+    title: (r) => `删除角色「${r.name}」？`,
+    confirmLabel: '删除',
+    run: (r) =>
+      void writeConfig((cfg) => {
+        cfg.roles = (cfg.roles ?? []).filter((x) => x.id !== r.id)
+        return null
+      }),
+  })
+
   const writeConfig = async (mutate: (cfg: TeamJson) => string | null) => {
     const cfg = config()
     if (cfg === null) {
@@ -145,12 +157,7 @@ export default function AgentsSettings() {
                           aria-label={`删除角色 ${r.name}`}
                           data-tip="删除"
                           disabled={busy()}
-                          onClick={() =>
-                            void writeConfig((cfg) => {
-                              cfg.roles = (cfg.roles ?? []).filter((x) => x.id !== r.id)
-                              return null
-                            })
-                          }
+                          onClick={() => removal.ask({ id: r.id, name: r.name })}
                         >
                           <IconTrash size={13} />
                         </button>
@@ -196,6 +203,8 @@ export default function AgentsSettings() {
               )}
             </Show>
           </Section>
+
+          <removal.Dialog />
 
           {/* 删除角色被拒绝时的原因。 */}
           <Show when={error()}>{(e) => <p class="settings-notices bad">{e()}</p>}</Show>

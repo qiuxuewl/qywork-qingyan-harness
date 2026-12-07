@@ -9,6 +9,7 @@ import {
   pickWorkspace,
   uninstallPlugin,
 } from '../lib/store/index.ts'
+import { createConfirm } from './confirm-target.tsx'
 import { IconTrash } from './Icons.tsx'
 import { LoadState } from './settings/LoadState.tsx'
 import { EmptyBox, EntryCard, Section } from './settings/Page.tsx'
@@ -84,6 +85,18 @@ export function PluginsPanel() {
       setBusy(null)
     }
   }
+
+  /** 卸载一个插件之前的确认。 */
+  const removal = createConfirm<string>({
+    title: (id) => `卸载插件「${id}」？`,
+    confirmLabel: '卸载',
+    run: (id) =>
+      void act(
+        id,
+        () => uninstallPlugin(id),
+        () => `已卸载 ${id}，重启后生效。`,
+      ),
+  })
 
   const install = (path: string) =>
     act(
@@ -163,13 +176,7 @@ export function PluginsPanel() {
                             aria-label={`卸载 ${p.id}`}
                             data-tip="卸载"
                             disabled={busy() === p.id}
-                            onClick={() =>
-                              void act(
-                                p.id,
-                                () => uninstallPlugin(p.id),
-                                () => `已卸载 ${p.id}，重启后生效。`,
-                              )
-                            }
+                            onClick={() => removal.ask(p.id)}
                           >
                             <IconTrash size={13} />
                           </button>
@@ -234,6 +241,8 @@ export function PluginsPanel() {
           </>
         )}
       </Show>
+
+      <removal.Dialog />
     </>
   )
 }

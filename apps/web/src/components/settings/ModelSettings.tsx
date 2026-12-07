@@ -25,6 +25,7 @@ import {
   type RedactedProvider,
 } from '../../lib/store/index.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
+import { createConfirm } from '../confirm-target.tsx'
 import { IconPlus, IconTrash } from '../Icons.tsx'
 import { ConfigStatus } from './ConfigStatus.tsx'
 import {
@@ -294,6 +295,13 @@ export function ModelSettings() {
       return next
     })
   }
+
+  /** 从接口中删除一个模型之前的确认；对话模型与生成模型共用。 */
+  const modelRemoval = createConfirm<{ provider: string; id: string; media: boolean }>({
+    title: (m) => `删除模型「${m.id}」？`,
+    confirmLabel: '删除',
+    run: (m) => (m.media ? removeMediaModel(m.provider, m.id) : removeModel(m.provider, m.id)),
+  })
 
   const runProbe = async (provider: string, model: string) => {
     const key = probeKey(provider, model)
@@ -571,7 +579,9 @@ export function ModelSettings() {
                                   class="icon-btn"
                                   type="button"
                                   aria-label={`删除模型 ${id}`}
-                                  onClick={() => removeModel(name(), id)}
+                                  onClick={() =>
+                                    modelRemoval.ask({ provider: name(), id, media: false })
+                                  }
                                 >
                                   <IconTrash size={12} />
                                 </button>
@@ -658,7 +668,9 @@ export function ModelSettings() {
                                   class="icon-btn"
                                   type="button"
                                   aria-label={`删除模型 ${id}`}
-                                  onClick={() => removeMediaModel(name(), id)}
+                                  onClick={() =>
+                                    modelRemoval.ask({ provider: name(), id, media: true })
+                                  }
                                 >
                                   <IconTrash size={12} />
                                 </button>
@@ -715,6 +727,8 @@ export function ModelSettings() {
             onConfirm={() => removeProvider(doomed()!)}
             onCancel={() => setDoomed(null)}
           />
+
+          <modelRemoval.Dialog />
         </>
       )}
     </Show>

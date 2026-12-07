@@ -157,6 +157,11 @@ test('删除默认模型所在的接口或默认模型本身，默认值删除�
     tab('second').click()
     await idle()
     host.querySelector<HTMLButtonElement>('[aria-label="删除模型 chat"]')!.click()
+    // 删除模型先经过确认框，标题写明被删除的模型。
+    expect(document.querySelector('.confirm-dialog .confirm-title')?.textContent).toBe(
+      '删除模型「chat」？',
+    )
+    document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!.click()
     await idle()
     expect(stored().active).toBeUndefined()
 

@@ -11,6 +11,7 @@ import {
   type Scope,
   workspace,
 } from '../../lib/store/index.ts'
+import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
 import { EmptyBox, EntryCard, Section } from './Page.tsx'
@@ -48,6 +49,17 @@ export default function SkillsSettings() {
   const [importOpen, setImportOpen] = createSignal(false)
 
   const rows = () => loaded(data)?.skills.filter((s) => s.scope === scope()) ?? []
+
+  /** 删除一项技能之前的确认：技能目录随即删除，无法恢复。 */
+  const removal = createConfirm<{ name: string; dir: string; scope: Scope }>({
+    title: (s) => `删除技能「${s.name}」？`,
+    confirmLabel: '删除',
+    run: (s) =>
+      void run(async () => {
+        await deleteSkill(dirName(s.dir), s.scope)
+        return null
+      }),
+  })
 
   const run = async (fn: () => Promise<string | null>) => {
     setBusy(true)
@@ -139,12 +151,7 @@ export default function SkillsSettings() {
                           aria-label={`删除技能 ${s.name}`}
                           data-tip="删除"
                           disabled={busy()}
-                          onClick={() =>
-                            void run(async () => {
-                              await deleteSkill(dirName(s.dir), s.scope)
-                              return null
-                            })
-                          }
+                          onClick={() => removal.ask(s)}
                         >
                           <IconTrash size={13} />
                         </button>
@@ -173,6 +180,8 @@ export default function SkillsSettings() {
           <Show when={importOpen()}>
             <SkillImportDialog onImport={doImport} onClose={() => setImportOpen(false)} />
           </Show>
+
+          <removal.Dialog />
         </>
       )}
     </Show>
