@@ -265,6 +265,10 @@ test('经标准输入交付的凭据与上次退出信息被采用，且不出�
     killTree(proc)
     await proc.exited
     stopped = true
+    // 外壳保留 stderr 的尾部并写入下一次启动的退出信息：其中有令牌时，令牌随之进入账本与诊断输出。
+    const errors = await stderr
+    expect(errors).toContain('已启动')
+    for (const value of Object.values(credentials)) expect(errors).not.toContain(value)
     const after = new Store({ path: join(home, 'qywork.sqlite3') })
     try {
       expect(getRun(after, stale.id)?.interruption).toMatchObject({

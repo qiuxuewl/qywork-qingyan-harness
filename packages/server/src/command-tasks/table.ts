@@ -151,6 +151,13 @@ export class CommandTaskTable {
     ]
   }
 
+  /** 全部会话中正在后台运行的命令数。阻止系统睡眠与退出前的确认按它判定；会话的忙态（`RunManager.isBusy`）不读取它。 */
+  get runningCount(): number {
+    let n = 0
+    for (const table of this.byConversation.values()) n += table.size
+    return n
+  }
+
   /** 该会话正在后台运行的命令，按登记顺序。 */
   listOf(conversationId: ConversationId): BackgroundCommand[] {
     return [...(this.byConversation.get(conversationId) ?? new Map<string, Task>())].map(

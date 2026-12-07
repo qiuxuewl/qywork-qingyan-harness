@@ -51,6 +51,9 @@ test('配对令牌不能取得更新占位；宿主占位后新指令被明确�
     expect((await request('{')).status).toBe(400)
     handle.runs.reserve('busy' as never, new AbortController())
     expect(await (await request('{"action":"claim"}')).json()).toEqual({ claimed: false, busy: 2 })
+    // 外壳退出前读取的忙碌数与占位时报告的相同，读取不占位。
+    expect(await (await request('{"action":"busy"}')).json()).toEqual({ busy: 2 })
+    expect((await request('{"action":"busy"}', 'pairing-token')).status).toBe(401)
     completeScan()
     let claim = await claimUpdate()
     const deadline = performance.now() + 2000

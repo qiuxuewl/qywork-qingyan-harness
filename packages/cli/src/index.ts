@@ -517,7 +517,10 @@ async function runServe(args: string[]): Promise<number> {
   process.stderr.write(`\n${BOLD}qy serve${RESET} 已启动\n`)
   for (const p of problems) process.stderr.write(`\n${YELLOW}⚠${RESET} ${p}\n`)
   process.stderr.write(`  工作区  ${handle.workspaceRoot}\n`)
-  process.stderr.write(`  本机    ${local}/#t=${handle.token}\n`)
+  // 由桌面外壳启动时不写出令牌：外壳保留这段输出的尾部用于诊断，而令牌已由外壳经标准输入交付，无需从此处取得。
+  process.stderr.write(
+    `  本机    ${flags.credentialsStdin ? local : `${local}/#t=${handle.token}`}\n`,
+  )
   process.stderr.write(`${DIM}按 Ctrl-C 停止服务${RESET}\n`)
 
   await new Promise<void>((done) => {

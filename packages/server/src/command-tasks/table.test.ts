@@ -448,6 +448,9 @@ describe('前台命令在等待期间转入后台', () => {
 
     await idle(cv)
     expect(alive(pid)).toBe(true)
+    // 会话已空闲而命令仍在运行：阻止睡眠与退出前的确认按这个计数判定。
+    expect(runs.isBusy(cv)).toBe(false)
+    expect(commands.runningCount).toBe(1)
 
     // 界面按任务编号停止：进程树结束，任务表移除该条，被停止的命令不发送回执。
     // 回执的投递与条目的移除在同一个回调中同步执行，移除之后投递若发生，会话此刻已忙或队列非空。
@@ -457,6 +460,7 @@ describe('前台命令在等待期间转入后台', () => {
     expect(sock.sent).toEqual([])
     await until(() => !alive(pid), '命令进程结束')
     await until(() => commands.listOf(cv).length === 0, '任务表移除')
+    expect(commands.runningCount).toBe(0)
     expect(runs.isBusy(cv)).toBe(false)
     expect(runs.queueOf(cv)).toEqual([])
     expect(bodies.length).toBe(2)

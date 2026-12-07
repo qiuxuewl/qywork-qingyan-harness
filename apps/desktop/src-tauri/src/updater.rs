@@ -193,6 +193,17 @@ async fn internal(owner: &Owner, action: &str) -> Result<serde_json::Value, Stri
         .map_err(|e| e.to_string())
 }
 
+/// 正在运行的任务数（会话、画布生成与后台命令），由 sidecar 给出；sidecar 未就绪或 2 秒内不答复时为 `None`。
+/// 托盘「退出」等待本函数的结果，时限因此短于 `internal` 的请求时限。
+pub async fn busy(app: &AppHandle) -> Option<u64> {
+    let owner = app.state::<UpdateOwner>().inner().clone();
+    let value = tokio::time::timeout(Duration::from_secs(2), internal(&owner, "busy"))
+        .await
+        .ok()?
+        .ok()?;
+    value.get("busy")?.as_u64()
+}
+
 async fn claim(owner: &Owner, action: &str) -> Result<bool, String> {
     let value = internal(owner, action).await?;
     Ok(value.get("claimed").and_then(|v| v.as_bool()) == Some(true))

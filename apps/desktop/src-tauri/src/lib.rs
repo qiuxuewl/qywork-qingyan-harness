@@ -36,6 +36,8 @@ mod startup;
 mod tcc;
 mod terminal;
 mod updater;
+#[cfg(desktop)]
+mod window_state;
 mod ws;
 
 use std::path::PathBuf;
@@ -230,14 +232,23 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
         .title("QyWork")
         .decorations(false)
         .shadow(false)
-        .inner_size(1280.0, 820.0)
         // 最窄宽度 = 左栏 232（`--sidebar-w`）+ 会话区 510（`--chat-min`）
         // + 右侧面板 337（`PANEL_MIN`），即三列同时取得各自下限所需的宽度。
         // 窗口更窄时布局不会错乱（会话区先收缩到 `--chat-hard-min`，见 shell.css 的
         // `--chat-floor`），但 `--chat-min` 不再成立。上述三个数值修改时，须同步修改此处。
         .min_inner_size(1079.0, 480.0)
-        .center()
         .initialization_script(script);
+    // 上次的位置、大小与最大化状态；没有可用的记录时按默认大小居中。
+    #[cfg(desktop)]
+    let window = match window_state::restore(app) {
+        Some(last) => window
+            .inner_size(last.width, last.height)
+            .position(last.x, last.y)
+            .maximized(last.maximized),
+        None => window.inner_size(1280.0, 820.0).center(),
+    };
+    #[cfg(not(desktop))]
+    let window = window.inner_size(1280.0, 820.0).center();
 
     #[cfg(windows)]
     let window = window.additional_browser_args(&shell_browser_args());
@@ -271,6 +282,11 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
 
     #[cfg(windows)]
     extend_frame_for_shadow(&window);
+
+    #[cfg(desktop)]
+    if let Some(main) = app.get_window("main") {
+        window_state::settle(&main);
+    }
 
     Ok(())
 }
@@ -427,7 +443,7 @@ fn finish_startup(
 /// 托盘图标。关闭按钮只隐藏主窗口，进程经由托盘退出。
 ///
 /// 左键单击与菜单「打开」都只显示已存在的主窗口，不重建窗口。
-/// 「退出」调用 `app.exit(0)`，它触发 `RunEvent::ExitRequested`，sidecar 与终端的清理
+/// 「退出」经 `request_quit` 调用 `app.exit(0)`，它触发 `RunEvent::ExitRequested`，sidecar 与终端的清理
 /// 由该事件开始（`exit.rs`）。不要改为 `std::process::exit`：它会绕过清理，使 qy 成为孤儿进程。
 #[cfg(desktop)]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -448,7 +464,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app, "从托盘打开"),
-            "quit" => app.exit(0),
+            "quit" => request_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -463,6 +479,38 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// 托盘「退出」。有任务在运行时先经系统对话框确认：退出会中止运行中的会话、画布生成与后台命令。
+///
+/// 没有任务时直接退出。sidecar 不答复时同样直接退出：此时无法得知任务数，而退出不能因此被阻止。
+/// 对话框由系统提供，不经主窗口的页面：主窗口可能已隐藏到托盘，页面也可能无响应。
+#[cfg(desktop)]
+fn request_quit(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let busy = updater::busy(&app).await.unwrap_or(0);
+        if busy == 0 {
+            app.exit(0);
+            return;
+        }
+        log::info!("托盘退出：{busy} 项任务在运行，等待确认");
+        let confirmed = app.clone();
+        app.dialog()
+            .message(format!("有 {busy} 项任务正在运行，退出后将中止。"))
+            .title("退出 QyWork？")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "退出".into(),
+                "取消".into(),
+            ))
+            .show(move |ok| {
+                if ok {
+                    confirmed.exit(0);
+                }
+            });
+    });
 }
 
 /// 显示主窗口：从托盘隐藏、最小化中恢复并设为前台。`how` 只用于日志，记为「主窗口{how}」。
@@ -848,6 +896,12 @@ pub fn run() {
                 }
                 return;
             }
+            #[cfg(desktop)]
+            if window.label() == "main"
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                window_state::track(window);
+            }
             // 关闭即隐藏到托盘。关闭按钮（`window_close` 的 `close()`）与 Alt+F4 都进入此处；
             // 进程只经由托盘菜单「退出」结束。
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -860,6 +914,9 @@ pub fn run() {
                     return;
                 }
                 log::info!("主窗口隐藏到托盘");
+                // 进程被强制结束（安装程序覆盖安装）时不经过退出路径，在此先写入一次。
+                #[cfg(desktop)]
+                window_state::save(window.app_handle());
                 if let Err(e) = window.hide() {
                     log::error!("主窗口隐藏失败：{e}");
                 }
@@ -882,6 +939,8 @@ pub fn run() {
                     exit::Step::Wait => api.prevent_exit(),
                     exit::Step::Begin => {
                         api.prevent_exit();
+                        #[cfg(desktop)]
+                        window_state::save(app);
                         for window in app.windows().values() {
                             let _ = window.hide();
                         }

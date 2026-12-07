@@ -537,8 +537,12 @@ export function serve(opts: ServeOptions) {
     opts.idleCompactionTickMs,
   )
 
-  /* 运行中的会话与画布生成都计入忙碌：更新占位与阻止睡眠使用同一判据。 */
-  const busyCount = () => runs.busyConversations().length + canvas.runs.busyCount
+  /*
+   * 运行中的会话、画布生成与后台命令都计入忙碌：阻止睡眠、外壳退出前的确认与更新占位时报告的数量使用同一判据。
+   * 后台命令必须计入：一轮结束后只剩后台命令在运行时，系统按空闲超时睡眠，命令随之停顿。
+   */
+  const busyCount = () =>
+    runs.busyConversations().length + canvas.runs.busyCount + commands.runningCount
   const power = opts.power
     ? startPowerGuard(
         {
@@ -658,6 +662,8 @@ export function serve(opts: ServeOptions) {
               : opts.config.updates,
           )
         }
+        // 外壳在托盘「退出」时读取：大于 0 时先向用户确认，退出会中止这些任务。只读，不占位。
+        if (body.action === 'busy') return json({ busy: busyCount() })
         if (body.action !== 'claim') return json({ error: 'invalid action' }, 400)
         return json({
           claimed: canvas.runs.busyCount === 0 && runs.claimUpdate(),
