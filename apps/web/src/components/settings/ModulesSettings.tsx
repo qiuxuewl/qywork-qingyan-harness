@@ -248,7 +248,7 @@ const MODULES: Module[] = [
     ...category('planning'),
     notes: [
       { label: 'MAX_ITEMS', text: () => '每次提交完整清单，而非单条增删；最多 40 条。' },
-      { label: 'in_progress', text: () => '同一时间最多一条；超过一条时提交失败，不会自动修正。' },
+      { label: 'in_progress', text: () => '可以有多条；状态条显示第一条。' },
       {
         label: 'blocked',
         text: () =>

@@ -36,17 +36,18 @@ describe('上下文末尾注记', () => {
     expect(buildTailNotes(base).some((n) => n.content.includes('运行环境'))).toBe(false)
   })
 
-  test('记忆每条一行：key 与首行摘要，不含正文', () => {
+  /** 原始失败形状：索引不标明记忆所在的层，move_memory 的 from_scope 填错，返回「该层没有这条记忆」。 */
+  test('记忆按所在的层分节，每条一行：key 与首行摘要，不含正文', () => {
     const notes = buildTailNotes({
       ...base,
       memories: [
-        { key: '包管理器', preview: '本项目用 bun' },
-        { key: '发版', preview: '推 tag 触发 CI' },
+        { key: '包管理器', preview: '本项目用 bun', scope: 'project' },
+        { key: '发版', preview: '推 tag 触发 CI', scope: 'global' },
       ],
     })
     const memory = note(notes, 'memory')?.content ?? ''
-    expect(memory).toContain('- 包管理器：本项目用 bun')
-    expect(memory).toContain('- 发版：推 tag 触发 CI')
+    expect(memory).toContain('### 项目记忆（scope=project）\n- 包管理器：本项目用 bun')
+    expect(memory).toContain('### 全局记忆（scope=global）\n- 发版：推 tag 触发 CI')
     // 正文须通过 read_memory 读取，因此引导语必须保留：缺少引导语时模型不知道存在正文。
     expect(memory).toContain('read_memory')
   })
@@ -257,7 +258,7 @@ describe('上下文末尾注记', () => {
     const full = buildTailNotes({
       ...base,
       skills: [{ name: 'a', description: 'x', scope: 'project' }],
-      memories: [{ key: 'b', preview: 'y' }],
+      memories: [{ key: 'b', preview: 'y', scope: 'project' }],
       pendingMcp: [{ name: 'd', command: 'z' }],
     })
     expect(full.map((n) => n.group)).toEqual(['workspaceState', 'skills', 'memory', 'mcpTools'])
@@ -439,7 +440,7 @@ describe('上下文末尾注记', () => {
     const notes = buildTailNotes({
       ...base,
       skills: [{ name: 'a', description: 'x', scope: 'project' }],
-      memories: [{ key: 'b', preview: 'y' }],
+      memories: [{ key: 'b', preview: 'y', scope: 'project' }],
       todos: [{ id: 'todo_1', content: '做一件事', status: 'pending' }],
     })
     expect(notes.map((n) => n.group)).toEqual([

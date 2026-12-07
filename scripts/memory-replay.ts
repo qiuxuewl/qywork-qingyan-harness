@@ -334,13 +334,15 @@ function truncate(store: Store, p: Point): void {
 
 /** 决策点处的记忆条目按当前源码的格式重新生成：索引标题与条目格式属于记忆定义的一部分。 */
 function currentMemoryNote(workspaceRoot: string, stored: string): string {
-  const memories = stored
-    .split(NL)
-    .filter((l) => l.startsWith('- '))
-    .map((l) => {
-      const i = l.indexOf('：')
-      return { key: l.slice(2, i), preview: l.slice(i + 1) }
-    })
+  // 条目所在的层取自其上方的小节标题；没有小节标题的记录早于按层分节，按项目层处理。
+  let scope: 'project' | 'global' = 'project'
+  const memories: { key: string; preview: string; scope: 'project' | 'global' }[] = []
+  for (const l of stored.split(NL)) {
+    if (l.startsWith('### ')) scope = l.includes('scope=global') ? 'global' : 'project'
+    if (!l.startsWith('- ')) continue
+    const i = l.indexOf('：')
+    memories.push({ key: l.slice(2, i), preview: l.slice(i + 1), scope })
+  }
   const note = buildTailNotes({ workspaceRoot, platform: process.platform, mode: 'auto', memories })
   return note.find((n) => n.group === 'memory')?.content ?? stored
 }

@@ -1,17 +1,17 @@
 /** 驱动阶段：广播会话更新与本轮开始，装配本轮的 AgentLoop 并转发其事件。 */
 
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
-import { modelContextPolicy } from '@qywork/ai'
+import { estimateText, modelContextPolicy } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
 import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, resolveModel } from '../../config.ts'
 import {
-  INSTRUCTION_REMINDER_TOKENS,
   instructionsPrompt,
   instructionsReminder,
   readInstructions,
+  reminderInterval,
   runReminder,
 } from '../../instructions/files.ts'
 import { buildSessionSystemPrompt } from '../../session.ts'
@@ -181,7 +181,14 @@ export function makeLoop(
     registry: session.registry,
     systemPrompt,
     // 用户提示词随上下文增长在末尾重申；没有正文时不提供。
-    ...(reminder ? { reminder: { text: reminder, everyTokens: INSTRUCTION_REMINDER_TOKENS } } : {}),
+    ...(reminder
+      ? {
+          reminder: {
+            text: reminder,
+            everyTokens: reminderInterval(estimateText(reminder, adapter.spec.density)),
+          },
+        }
+      : {}),
     // 用户编写的每条消息提醒，每轮开始时附在用户消息之后；没有正文时不提供。
     ...(opening ? { runNotice: opening } : {}),
     ...(session.opts.followUps

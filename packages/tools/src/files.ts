@@ -893,7 +893,7 @@ export const writeFileTool: ToolSpec = withSubject(
   {
     name: 'write_file',
     description:
-      '写入整个文件，必须用 mode 明确区分新建与覆盖修改。' +
+      '写入整个文件。mode 区分新建与覆盖修改；不传 mode 时按 path 判定：文件不存在即新建，已存在即覆盖修改。' +
       'create 只新建，不覆盖已有文件；重名时自动追加 -2、-3 等后缀，写入未占用的名称，无需重新生成，后续操作使用回执中的实际 path。' +
       '用户明确要求必须使用原文件名时传 on_conflict=error，重名即失败、不写入。' +
       'overwrite 只修改已有文件，必须先 read_file 且内容未变；局部修改优先 edit_file。',
@@ -914,22 +914,25 @@ export const writeFileTool: ToolSpec = withSubject(
         },
         content: { type: 'string', description: '文件完整内容' },
       },
-      required: ['path', 'mode', 'content'],
+      required: ['path', 'content'],
       additionalProperties: false,
     },
-    verb: (args) => (args.mode === 'overwrite' ? '覆盖' : '创建'),
+    verb: (args) => (args.mode === 'overwrite' ? '覆盖' : args.mode === 'create' ? '创建' : '保存'),
     category: 'files',
     facet: '读写',
     summary: '写入整个文件',
     targetExtractor: (a) => (typeof a.path === 'string' ? a.path : null),
     permissionEffect: 'write',
     async fn(args, ctx) {
-      const mode = args.mode
-      const conflict = args.on_conflict ?? (mode === 'create' ? 'rename' : 'error')
+      // 不传 mode 时按路径是否已存在判定：新建遇到已存在的路径即按覆盖修改执行，读取校验与 overwrite 相同。
+      // 不要改回必填：缺少 mode 的调用整次被拒绝，模型须把同一份正文重新生成一遍。
+      const unspecified = args.mode === undefined || args.mode === null
+      const mode = unspecified ? 'create' : args.mode
+      const requested = args.on_conflict ?? undefined
       if (
         (mode !== 'create' && mode !== 'overwrite') ||
-        (conflict !== 'error' && conflict !== 'rename') ||
-        (mode === 'overwrite' && conflict === 'rename')
+        (requested !== undefined && requested !== 'error' && requested !== 'rename') ||
+        (mode === 'overwrite' && requested === 'rename')
       ) {
         return {
           status: 'failure',
@@ -939,6 +942,8 @@ export const writeFileTool: ToolSpec = withSubject(
           errorKind: 'invalid_tool_arguments',
         }
       }
+      const conflict =
+        requested ?? (unspecified ? 'overwrite' : mode === 'create' ? 'rename' : 'error')
       return writeWholeFile(ctx, String(args.path), String(args.content), mode, conflict)
     },
   },

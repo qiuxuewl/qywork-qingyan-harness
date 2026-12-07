@@ -91,11 +91,11 @@ function clipBody(body: string): string {
 /** `context` 的上限。前后各取更多行时结果接近整段正文，应改用 read_file 按行号读取。 */
 const MAX_CONTEXT = 10
 
-/** 解析 `context`：缺省为 0；不是 0 到 `MAX_CONTEXT` 的整数时返回 null。 */
+/** 解析 `context`：缺省为 0，大于 `MAX_CONTEXT` 时取 `MAX_CONTEXT`；不是非负整数时返回 null。 */
 function contextArg(raw: unknown): number | null {
   if (raw === undefined || raw === null) return 0
   const n = typeof raw === 'number' ? raw : Number(raw)
-  return Number.isInteger(n) && n >= 0 && n <= MAX_CONTEXT ? n : null
+  return Number.isInteger(n) && n >= 0 ? Math.min(n, MAX_CONTEXT) : null
 }
 
 /**
@@ -413,10 +413,15 @@ export const grepTool: ToolSpec = {
     if (context === null) {
       return {
         status: 'failure',
-        message: `context 必须是 0 到 ${MAX_CONTEXT} 的整数`,
+        message: `context 必须是非负整数`,
         errorKind: 'invalid_args',
       }
     }
+    // 超过上限时按上限返回并在回执中写明，不拒绝：拒绝时模型须重新发起同一次搜索。
+    const capNote =
+      Number(args.context) > MAX_CONTEXT
+        ? `；context 上限为 ${MAX_CONTEXT}，已按前后各 ${MAX_CONTEXT} 行返回`
+        : ''
     const cloud = cloudTarget(ctx, args.path)
     if (cloud) return 'status' in cloud ? cloud : grepCloud(ctx, cloud, args, context)
     const roots = rootsOf(ctx)
@@ -465,7 +470,8 @@ export const grepTool: ToolSpec = {
         status: 'success',
         message:
           `命中 ${out.hits} 行` +
-          truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW),
+          truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW) +
+          capNote,
         data: {
           matches: out.matches,
           truncated: viaRg.truncated || out.trimmed,
@@ -546,7 +552,8 @@ export const grepTool: ToolSpec = {
       status: 'success',
       message:
         `命中 ${out.hits} 行` +
-        truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW),
+        truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW) +
+        capNote,
       data: {
         matches: out.matches,
         truncated: perFileCapped || scan.stopped !== null || out.trimmed,

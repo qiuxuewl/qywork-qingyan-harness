@@ -13,9 +13,8 @@
  * - 清单本应整体调整：执行中途发现方向错误时，正确的做法是重写整张清单，
  *   而不是修补旧清单。
  *
- * 硬约束：同时最多一条 in_progress。允许多条并行会使「当前在做什么」
- * 失去意义，而这正是该面板存在的理由。受阻与失败的条目不计入这一条。
- * 违反时拒绝并说明，不静默纠正：静默改写时，模型会认为清单已被原样接受。
+ * in_progress 的条数不设上限：并行派发子 agent 时多项同时进行是事实，只允许一条时清单须把其余几项写成 pending。
+ * 状态条显示的当前步骤取第一条 in_progress（`todoProgress`）。
  *
  * 硬约束：blocked 必须带 `blocker`（`TODO_BLOCKERS` 之一）与 `need`，failed 必须带 `failure`（`TODO_FAILURES` 之一）、
  * `cause` 与 `attempts`，其余状态都不带。执行循环据此判定本轮是继续、停止并等待用户还是结束（`agent/loop/turn-end.ts`），
@@ -42,7 +41,7 @@ export const writeTodosTool: ToolSpec = {
   description:
     '提交或更新当前任务的待办清单。' +
     '每次提交**完整的**清单（整表替换），不是增量：未变化的条目也需原样包含。' +
-    '同一时刻只能有一条 in_progress。标为 blocked 的条目必须填写 blocker 与 need，标为 failed 的条目必须填写 failure、cause 与 attempts，其余状态都不填写。',
+    '标为 blocked 的条目必须填写 blocker 与 need，标为 failed 的条目必须填写 failure、cause 与 attempts，其余状态都不填写。',
   parameters: {
     type: 'object',
     properties: {
@@ -182,8 +181,7 @@ function trimmed(value: unknown): string {
  * 校验并归一化待办清单。
  *
  * 校验失败时返回结构化失败，由模型自行修正，不做静默纠正：
- * 静默把两条 in_progress 改成一条时，模型会认为清单已被原样接受，
- * 下一轮继续按错误的理解推进。
+ * 静默改写时，模型会认为清单已被原样接受，下一轮继续按错误的理解推进。
  */
 function parseTodos(raw: unknown): ParseResult {
   if (!Array.isArray(raw)) return { ok: false, message: 'todos 必须是数组' }
@@ -196,7 +194,6 @@ function parseTodos(raw: unknown): ParseResult {
   }
 
   const todos: TodoItem[] = []
-  let inProgress = 0
 
   for (const [i, item] of raw.entries()) {
     if (typeof item !== 'object' || item === null) {
@@ -209,7 +206,6 @@ function parseTodos(raw: unknown): ParseResult {
     const status = TODO_STATUSES.find((s) => s === row.status)
     if (!status)
       return { ok: false, message: `第 ${i + 1} 条的 status 非法：${String(row.status)}` }
-    if (status === 'in_progress') inProgress++
 
     // id 由序号生成而不由模型提供：模型提供的 id 经常在两次提交之间变化，
     // 而整表替换语义下 id 只用于前端 diff，序号足够且稳定。
@@ -249,13 +245,6 @@ function parseTodos(raw: unknown): ParseResult {
       continue
     }
     todos.push({ id, content, status })
-  }
-
-  if (inProgress > 1) {
-    return {
-      ok: false,
-      message: `同时只能有一条 in_progress，当前有 ${inProgress} 条。将其余条目标为 pending 或 completed。`,
-    }
   }
 
   return { ok: true, todos }

@@ -142,28 +142,30 @@ describe('硬约束：拒绝而不是静默纠正', () => {
     expect(emitted).toHaveLength(0)
   })
 
-  test('两条 in_progress 直接拒绝', async () => {
+  /** 原始失败形状：并行派发子 agent 时把多项标为 in_progress，整份清单被拒绝。 */
+  test('多条 in_progress 被接受，回执中的当前步骤取第一条', async () => {
     const { r, c } = await run([
-      { content: '甲', status: 'in_progress' },
+      { content: '甲', status: 'completed' },
       { content: '乙', status: 'in_progress' },
+      { content: '丙', status: 'in_progress' },
     ])
-    expect(r.status).toBe('failure')
-    expect(r.errorKind).toBe('invalid_plan')
-    expect(r.message).toContain('只能有一条')
-    // 拒绝时不应广播：广播后前端会显示一份服务端并不认可的清单。
-    expect(c.emitted).toHaveLength(0)
+    expect(r.status).toBe('success')
+    expect(r.message).toBe('第 2/3 步：乙')
+    expect(c.emitted[0]?.map((t) => t.status)).toEqual(['completed', 'in_progress', 'in_progress'])
   })
 
-  test('拒绝时不改动已有清单：前端保留上一份', async () => {
+  test('拒绝时不广播也不改动已有清单：前端保留上一份', async () => {
     const c = ctx()
     await run([{ content: '好计划', status: 'in_progress' }], c)
-    await run(
+    const { r } = await run(
       [
         { content: 'a', status: 'in_progress' },
-        { content: 'b', status: 'in_progress' },
+        { content: 'b', status: 'doing' },
       ],
       c,
     )
+    expect(r.status).toBe('failure')
+    expect(r.errorKind).toBe('invalid_plan')
     expect(c.emitted).toHaveLength(1)
     expect(c.emitted[0]![0]!.content).toBe('好计划')
   })
@@ -281,7 +283,7 @@ describe('受阻：停止并等待用户的唯一方式', () => {
     expect(blocked.r.message).toContain('第 1 条的 status 为 blocked，不填写 cause')
   })
 
-  test('受阻条目不计入 in_progress 上限', async () => {
+  test('受阻条目与 in_progress 条目可以并存', async () => {
     const { r } = await run([
       { content: '甲', status: 'blocked', blocker: 'user_only', need: '用户扫码登录' },
       { content: '乙', status: 'in_progress' },

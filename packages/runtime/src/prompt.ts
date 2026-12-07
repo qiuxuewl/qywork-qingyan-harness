@@ -606,8 +606,8 @@ export function buildTailNotes(input: {
    * 继续执行，用户无从得知应切换模型。
    */
   lockedSkills?: { name: string; description: string }[]
-  /** 记忆索引：只含 key 与首行摘要，正文由模型按需通过 read_memory 读取。 */
-  memories?: { key: string; preview: string }[]
+  /** 记忆索引：只含 key、首行摘要与所在的层，正文由模型按需通过 read_memory 读取。 */
+  memories?: { key: string; preview: string; scope: Scope }[]
   /** 准备阶段按注册表选择的目录入口或完整明细。 */
   assignmentNote?: string
   mediaNote?: string
@@ -766,9 +766,17 @@ export function buildTailNotes(input: {
     })
   }
   if (input.memories?.length) {
-    const list = input.memories.map((m) => `- ${m.key}：${m.preview}`).join('\n')
+    const items = input.memories
+    // 按所在层分节：删除与迁移记忆的工具按层定位，索引不标明层时只能推测 scope 的取值。
+    const sections = SCOPE_ORDER.flatMap((scope) => {
+      const group = items.filter((m) => m.scope === scope)
+      if (!group.length) return []
+      return [
+        `${MEMORY_SCOPE_HEADING[scope]}\n${group.map((m) => `- ${m.key}：${m.preview}`).join('\n')}`,
+      ]
+    })
     notes.push({
-      content: `## 长期记忆（需要正文时用 read_memory 读取）\n${list}`,
+      content: `## 长期记忆（需要正文时用 read_memory 读取）\n${sections.join('\n\n')}`,
       group: 'memory',
     })
   }
@@ -803,6 +811,13 @@ export function buildTailNotes(input: {
     })
   }
   return notes
+}
+
+/** 各层记忆在索引中的小节标题，括号中是记忆工具的 scope 取值。记忆没有内置层，该项只为满足类型。 */
+const MEMORY_SCOPE_HEADING: Record<Scope, string> = {
+  builtin: '### 内置记忆',
+  project: '### 项目记忆（scope=project）',
+  global: '### 全局记忆（scope=global）',
 }
 
 /** 各层技能在索引中的小节标题，顺序与 `SCOPE_ORDER` 一致。 */

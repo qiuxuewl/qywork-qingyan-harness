@@ -76,11 +76,23 @@ export function writeInstruction(
   return { ok: true }
 }
 
+/** 重申的最小间隔（token），正文较短时使用。 */
+export const INSTRUCTION_REMINDER_TOKENS = 40_000
+
+/**
+ * 重申的间隔相对于重申正文的倍数。重申的正文留在历史中，间隔按正文的 token 数乘以该值放大，
+ * 重申占新增内容的比例因此不超过该值的倒数。2026-12-07 一份本机配置中重申的正文约 8400 token，
+ * 固定取最小间隔时占新增内容的五分之一。
+ */
+export const INSTRUCTION_REMINDER_RATIO = 16
+
 /**
  * 重申的间隔（token）：上下文占用每跨过它的一个整数倍，正文在上下文末尾重申一次（`instructionsReminder`）。
- * 重申的正文留在历史中，间隔越小占用越多：三份文件共约五千 token 时，该间隔下重申约占新增内容的八分之一。
+ * `reminderTokens` 是重申正文的 token 估算值。
  */
-export const INSTRUCTION_REMINDER_TOKENS = 40_000
+export function reminderInterval(reminderTokens: number): number {
+  return Math.max(INSTRUCTION_REMINDER_TOKENS, reminderTokens * INSTRUCTION_REMINDER_RATIO)
+}
 
 /** 指定位置的各文件的正文块；没有正文的文件不出现。每份正文放在带文件名的标签中：正文是用户编写的 markdown，可能自带各级标题，用标题分隔时无法区分分隔用的标题与正文的标题。 */
 function instructionBlocks(texts: InstructionTexts, placement: InstructionPlacement): string[] {
@@ -102,7 +114,7 @@ export function instructionsPrompt(texts: InstructionTexts): string {
  * 在上下文末尾重申的正文；`system` 的文件都没有正文时为空串。
  *
  * 系统提示词位于上下文开头，只出现一次。上下文较长时模型对其中内容的遵循程度下降，因此按
- * `INSTRUCTION_REMINDER_TOKENS` 的间隔、并在压缩折叠了此前的重申之后，把同一份正文作为执行事实追加到末尾
+ * `reminderInterval` 的间隔、并在压缩折叠了此前的重申之后，把同一份正文作为执行事实追加到末尾
  * （`agent` 的 `LoopDeps.reminder`）。正文与系统提示词中的一节相同，不另写摘要：摘要是第二份内容，
  * 与原文不一致时模型无从判断以哪一份为准。
  */

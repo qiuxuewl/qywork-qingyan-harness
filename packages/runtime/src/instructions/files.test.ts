@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { lookupModel } from '@qywork/ai'
+import { estimateText, lookupModel } from '@qywork/ai'
 import { ContentStore, Store } from '@qywork/store'
 import type { QyConfig } from '../config.ts'
 import { buildSystemPrompt } from '../prompt.ts'
@@ -17,11 +17,13 @@ import * as drive from '../session/turn/drive.ts'
 import type { SessionState } from '../session/types.ts'
 import { Session } from '../session.ts'
 import {
+  INSTRUCTION_REMINDER_RATIO,
   INSTRUCTION_REMINDER_TOKENS,
   type InstructionTexts,
   instructionsPrompt,
   instructionsReminder,
   readInstructions,
+  reminderInterval,
   runReminder,
   writeInstruction,
 } from './files.ts'
@@ -229,6 +231,18 @@ describe('会话的系统提示词', () => {
       everyTokens: INSTRUCTION_REMINDER_TOKENS,
     })
     expect(reminder?.text).toContain('修改前先读取文件')
+  })
+
+  /** 原始失败形状：正文约 8400 token 时仍按 4 万 token 的间隔重申，重申占新增内容的五分之一。 */
+  test('正文较长时间隔按正文的 token 数放大，重申占新增内容的比例不超过倍数的倒数', async () => {
+    await home()
+    writeInstruction('AGENTS.md', '修改前先读取文件。'.repeat(1000))
+    const { reminder } = await systemPrompt()
+    const { density } = lookupModel('deepseek-flash', 'openai_chat_completions')
+    const tokens = estimateText(reminder?.text ?? '', density)
+    expect(tokens * INSTRUCTION_REMINDER_RATIO).toBeGreaterThan(INSTRUCTION_REMINDER_TOKENS)
+    expect(reminder?.everyTokens).toBe(tokens * INSTRUCTION_REMINDER_RATIO)
+    expect(reminderInterval(100)).toBe(INSTRUCTION_REMINDER_TOKENS)
   })
 
   test('修改文件后，下一轮装配的系统提示词使用新的正文', async () => {

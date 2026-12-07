@@ -1435,8 +1435,27 @@ describe('文件工具', () => {
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('changed externally')
   })
 
+  /** 原始失败形状：调用缺少 mode，整次被拒绝，模型须把同一份正文重新生成一遍。 */
+  test('不传 mode：文件不存在即新建，已存在时按覆盖修改执行并要求先读取', async () => {
+    const root = await workspace()
+    const c = ctx(root)
+    const r = registry()
+    const created = await r.execute('write_file', { path: 'new.txt', content: 'one' }, c)
+    expect(created.status).toBe('success')
+    expect(await readFile(join(root, 'new.txt'), 'utf8')).toBe('one')
+    // 本次调用写入的文件已有读取记录，可以直接覆盖，不追加后缀。
+    const again = await r.execute('write_file', { path: 'new.txt', content: 'two' }, c)
+    expect(again.status).toBe('success')
+    expect(await readFile(join(root, 'new.txt'), 'utf8')).toBe('two')
+    expect(await stat(join(root, 'new-2.txt')).catch(() => null)).toBeNull()
+
+    await writeFile(join(root, 'unread.txt'), 'kept', 'utf8')
+    const unread = await r.execute('write_file', { path: 'unread.txt', content: 'x' }, c)
+    expect(unread.errorKind).toBe('stale_write')
+    expect(await readFile(join(root, 'unread.txt'), 'utf8')).toBe('kept')
+  })
+
   test.each([
-    {},
     { mode: 'unknown' },
     { mode: 'create', on_conflict: 'unknown' },
     { mode: 'overwrite', on_conflict: 'rename' },
@@ -2706,12 +2725,30 @@ describe('grep 的上下文行', () => {
     }
   })
 
-  test('context 超出 0–10 时不执行搜索，报告参数错误', async () => {
+  /** 原始失败形状：context 传 20，整次搜索被拒绝，模型须以更小的值重新发起同一次搜索。 */
+  test('context 大于 10 时按 10 返回并在回执中写明', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-ctx-')))
+    await writeFile(join(root, 'ctx.txt'), TEXT, 'utf8')
+    const { viaRg, viaBuiltin } = await bothEngines(root, { context: 20 })
+    const capped = await bothEngines(root, { context: 10 })
+    for (const [out, same] of [
+      [viaRg, capped.viaRg],
+      [viaBuiltin, capped.viaBuiltin],
+    ] as const) {
+      expect(out.status).toBe('success')
+      expect(out.data).toEqual(same.data)
+      expect(out.message).toBe(`${same.message}；context 上限为 10，已按前后各 10 行返回`)
+    }
+  })
+
+  test('context 不是非负整数时不执行搜索，报告参数错误', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-ctx-')))
     const { grepTool } = await import('./search.ts')
-    const out = await grepTool.fn!({ pattern: 'needle', context: 11 }, ctx(root))
-    expect(out.status).toBe('failure')
-    expect(out.errorKind).toBe('invalid_args')
+    for (const context of [-1, 1.5, 'abc']) {
+      const out = await grepTool.fn!({ pattern: 'needle', context }, ctx(root))
+      expect(out.status).toBe('failure')
+      expect(out.errorKind).toBe('invalid_args')
+    }
   })
 })
 
