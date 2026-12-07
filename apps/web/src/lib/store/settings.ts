@@ -157,6 +157,8 @@ export interface RedactedConfig {
   idleCompactionMinTokens?: number
   /** 按执行轮数压缩的开关；缺省为关闭。 */
   turnCompaction?: boolean
+  /** 数据的每日备份，缺省为开启。 */
+  dataBackup?: boolean
   /** 按执行轮数压缩的轮数；缺省取 `core` 的 `TURN_COMPACTION_EVERY_DEFAULT`。 */
   turnCompactionEvery?: number
 }

@@ -481,6 +481,8 @@ async function runServe(args: string[]): Promise<number> {
     ...(credentials.updateKey ? { updateHostKey: credentials.updateKey } : {}),
     ...(credentials.previousExit ? { previousProcessExit: credentials.previousExit } : {}),
     ...(power ? { power } : {}),
+    // 备份放在全局数据目录中，与数据库同一磁盘：复制不跨盘，设置页的开关见配置 `dataBackup`。
+    backupDir: join(configDir(), 'backups'),
     remote: true,
   })
   startupStage('发送就绪回执')

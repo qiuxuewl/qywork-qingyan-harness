@@ -27,7 +27,13 @@ export interface StoreOptions {
 export const BUSY_TIMEOUT_MS = 5000
 
 /**
- * 把连接切换到 WAL。
+ * -wal 文件在检查点之后保留的上限。不设置时该文件保持历史最大值：一次大事务（批量删除、迁移）之后，
+ * 它长期占用同样大小的磁盘空间。该设置按连接生效，不写入数据库文件。
+ */
+const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+
+/**
+ * 把连接切换到 WAL，并设置 -wal 文件的保留上限。
  *
  * 切换日志模式需要取得排他锁，而 SQLite 在这一步不调用 busy handler：全新库被多个进程同时打开时，
  * 后到的连接在 0 毫秒时即收到 SQLITE_BUSY，构造函数立即抛出。此处按 `BUSY_TIMEOUT_MS` 同一时长重试，
@@ -38,6 +44,7 @@ export function enableWal(db: Database): void {
   for (;;) {
     try {
       db.exec('PRAGMA journal_mode = WAL')
+      db.exec(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES}`)
       return
     } catch (err) {
       const code = String((err as { code?: unknown }).code ?? '')

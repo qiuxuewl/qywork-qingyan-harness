@@ -80,6 +80,7 @@ import { cloudSkillPort } from './cloud/skills/port.ts'
 import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand, reject } from './commands.ts'
 import { forkWithAttachments } from './conversations/fork.ts'
+import { startDataBackup } from './data-backup.ts'
 import type { SocketData } from './deps.ts'
 import { DesktopBridge } from './desktop/bridge.ts'
 import { desktopCapability } from './desktop/capability.ts'
@@ -152,6 +153,11 @@ export interface ServeOptions {
   power?: PowerPort
   /** 电源状态的同步间隔，毫秒。理由同 `schedulerTickMs`，仅用于回归测试。 */
   powerTickMs?: number
+  /**
+   * 数据备份的根目录。传入时主账本与正文库每天备份一次到其中，见 `data-backup.ts`；配置 `dataBackup` 为 false 时不备份。
+   * 未传入时不备份：回归测试创建的服务不应复制数据库。
+   */
+  backupDir?: string
   /**
    * 是否连接云端隧道（推送通道与远程访问）。只有 `qy serve` 传入 true。
    *
@@ -553,6 +559,20 @@ export function serve(opts: ServeOptions) {
         opts.powerTickMs,
       )
     : null
+
+  // 内存库没有文件可复制。开关每个 tick 读取：设置页保存时原地改写同一个配置对象。
+  const backup =
+    opts.backupDir && opts.store.db.filename && opts.store.db.filename !== ':memory:'
+      ? startDataBackup({
+          databases: [
+            { db: opts.store.db, name: 'qywork.sqlite3' },
+            { db: content.db, name: 'qywork_content.sqlite3' },
+          ],
+          dir: opts.backupDir,
+          enabled: () => opts.config.dataBackup !== false,
+          busy: () => busyCount() > 0,
+        })
+      : null
 
   /**
    * 远程监听器：只绑定 127.0.0.1 的随机端口，隧道客户端把手机的请求转发给它（`cloud/tunnel.ts`）。
@@ -1010,6 +1030,7 @@ export function serve(opts: ServeOptions) {
       scheduler.stop()
       idleCompaction.stop()
       power?.stop()
+      backup?.stop()
       gitWatch.stop()
       offBrowserHost?.()
       offBrowserTabs?.()

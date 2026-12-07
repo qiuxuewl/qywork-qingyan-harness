@@ -227,6 +227,11 @@ export interface QyConfig {
    * 按执行轮数压缩的轮数，须为 20 至 500 之间 10 的倍数的整数（`core` 的 `turn-compaction.ts`），缺省为 100。
    */
   turnCompactionEvery?: number
+  /**
+   * 数据的每日备份。默认开启（缺省或 true）：主账本与正文库每天在没有任务运行时备份一次到全局数据目录的
+   * `backups/`，保留最近两份（`server` 的 `data-backup.ts`）。false 时不备份，已有的备份不删除。
+   */
+  dataBackup?: boolean
 }
 
 /**
@@ -1096,6 +1101,9 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   }
   if (cfg.turnCompaction !== undefined && typeof cfg.turnCompaction !== 'boolean') {
     problems.push('turnCompaction 必须是 true 或 false')
+  }
+  if (cfg.dataBackup !== undefined && typeof cfg.dataBackup !== 'boolean') {
+    problems.push('dataBackup 必须是 true 或 false')
   }
   if (
     cfg.officePython !== undefined &&

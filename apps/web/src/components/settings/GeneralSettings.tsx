@@ -465,6 +465,21 @@ export function GeneralSettings() {
         fallback={<LoadState error={configError()} onRetry={() => void reloadConfig()} />}
       >
         <section class="settings-block">
+          <h3 class="settings-block-head">数据</h3>
+          <div class="setting-rows">
+            <Row
+              label="每日备份"
+              hint="没有任务运行时把会话数据备份到数据目录的 backups 文件夹，保留最近两份（默认开启）。"
+            >
+              <OnOff
+                label="每日备份"
+                on={config()?.dataBackup !== false}
+                onPick={(on) => void patchConfig({ dataBackup: on })}
+              />
+            </Row>
+          </div>
+        </section>
+        <section class="settings-block">
           <h3 class="settings-block-head">位置</h3>
           <div class="setting-rows">
             <PathRow label="配置文件" value={configPath()} />

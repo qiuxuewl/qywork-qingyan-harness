@@ -218,6 +218,7 @@ export function sampleConfig(): QyConfig {
     idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
     turnCompaction: false,
     turnCompactionEvery: TURN_COMPACTION_EVERY_DEFAULT,
+    dataBackup: false,
   } satisfies Required<QyConfig>
   return config
 }
@@ -260,6 +261,7 @@ export function meaningOf(cfg: QyConfig) {
     idleCompactionMinTokens: cfg.idleCompactionMinTokens,
     turnCompaction: cfg.turnCompaction,
     turnCompactionEvery: cfg.turnCompactionEvery,
+    dataBackup: cfg.dataBackup,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}
   for (const [provider, p] of Object.entries(cfg.providers)) {

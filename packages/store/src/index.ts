@@ -6,6 +6,8 @@
  * （step 原地更新、usage 累加口径、run 终态唯一）必须集中在本包中，分散到调用方后无法保证。
  */
 
+// 运行中的数据库的备份
+export { type BackupTarget, backupDatabases } from './backup.ts'
 // 正文库：超出预算的工具输出写入此处，模型用 read_resource 读取
 export { ContentStore, contentPathFor } from './content.ts'
 // 主账本句柄
