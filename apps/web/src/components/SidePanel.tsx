@@ -29,6 +29,7 @@ import {
   workbenchKey,
   workspace,
 } from '../lib/store/index.ts'
+import { createConfirm } from './confirm-target.tsx'
 import { HoldBoundary, HoldSwitch } from './HoldSwitch.tsx'
 import {
   IconCanvas,
@@ -318,6 +319,13 @@ export default function SidePanel() {
     const ws = workspace()?.id
     return page !== null && ws ? `${page}:${ws}` : undefined
   }
+  /** 终端与外部 CLI 页关闭时其中的进程随之结束，先确认；其余各页可以重新打开，直接关闭。 */
+  const closing = createConfirm<PanelTab>({
+    title: (tab) => `关闭「${tab.title}」？`,
+    message: () => '其中运行的进程将结束。',
+    confirmLabel: '关闭',
+    run: (tab) => closePanelTab(tab.id),
+  })
   /** 正在显示的可多开的页，由 `HoldSwitch` 的显示项决定，最多比当前页晚 `SLOW_MS`。 */
   const [shownTab, setShownTab] = createSignal<string | null>(null)
 
@@ -408,7 +416,11 @@ export default function SidePanel() {
                     class="icon-btn tab-close"
                     type="button"
                     aria-label={`关闭 ${t.title}`}
-                    onClick={() => closePanelTab(t.id)}
+                    onClick={() =>
+                      t.kind === 'terminal' || t.kind === 'cli'
+                        ? closing.ask(t)
+                        : closePanelTab(t.id)
+                    }
                   >
                     <IconX size={11} />
                   </button>
@@ -516,6 +528,7 @@ export default function SidePanel() {
             />
           )}
         </Show>
+        <closing.Dialog />
       </aside>
     </Show>
   )

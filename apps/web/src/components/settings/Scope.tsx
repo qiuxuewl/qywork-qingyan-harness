@@ -57,8 +57,10 @@ export function ScopeTabs(props: {
  * 且外观与生效的条目相同。
  */
 export function ShadowTag(props: { by: Scope }) {
-  // 内置层不在 `WRITABLE_SCOPES` 中（不可写），但可以覆盖其他层，因此此处需要识别它。
-  const label = () =>
-    props.by === 'builtin' ? '内置' : (WRITABLE_SCOPES.find((s) => s.id === props.by)?.label ?? '')
-  return <span class="shadow-tag">被{label()}层覆盖</span>
+  return <span class="shadow-tag">被{scopeLabel(props.by)}层覆盖</span>
+}
+
+/** 层在界面上的名称。内置层不在 `WRITABLE_SCOPES` 中（不可写），但可以覆盖其他层，因此此处需要识别它。 */
+export function scopeLabel(scope: Scope): string {
+  return scope === 'builtin' ? '内置' : (WRITABLE_SCOPES.find((s) => s.id === scope)?.label ?? '')
 }

@@ -12,6 +12,7 @@ import {
   awaitingForkMessage,
   checkMessageModel,
   composerSeed,
+  composerSeedAttachments,
   dropFollowUp,
   explainApiError,
   extensionsRevision,
@@ -27,6 +28,7 @@ import {
   registerDropSink,
   sendMessage,
   setComposerSeed,
+  setComposerSeedAttachments,
   setState,
   state,
   workspace,
@@ -298,6 +300,14 @@ export function Composer(props: { empty: boolean }) {
     ta.focus()
     // 光标移到末尾：用户需要在末尾继续输入，而不是从头修改。
     queueMicrotask(() => ta.setSelectionRange(ta.value.length, ta.value.length))
+  })
+
+  /** 接收一次性投递的附件（`composerSeedAttachments`）：并入待发送的附件，不替换已添加的。 */
+  createEffect(() => {
+    const restored = composerSeedAttachments()
+    if (!restored.length) return
+    setComposerSeedAttachments([])
+    setPending((prev) => [...prev, ...restored])
   })
 
   /**

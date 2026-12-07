@@ -11,29 +11,27 @@ import { IconSettings, IconUser } from './Icons.tsx'
 type SignedIn = Extract<CloudState, { state: 'signed_in' }>
 
 /**
- * 左栏最底部一行：左侧是账号（头像与名称，点击打开账号弹窗），右侧是只有图标的系统设置。两者常驻，
- * 不按账号状态显示或隐藏。
+ * 左栏最底部一行：左侧是账号（头像与名称，点击打开账号弹窗），右侧是只有图标的系统设置。
  *
- * 未配置云端服务时没有账号按钮，该行改为与上方各行相同的「系统设置」一项（图标加名称，整行可点击）。
+ * 未配置云端服务、或账号状态尚未取得时没有账号按钮，该行改为与上方各行相同的「系统设置」一项（图标加名称，整行可点击）。
  * 不要保留「整行底色 + 右侧图标」的排布：行内只剩一个图标时，左侧是一段有悬停底色而点击无响应的空白。
  *
  * 选中底色设在整行上（`.foot-row.active`，账号弹窗显示期间），与上方各行等宽；设置弹窗显示期间只有设置图标保持 `.active`。
  * 账号按钮上的圆点表示未读公告或客服回复（只在已登录时计入，都在账号窗口中查看），设置图标上的圆点表示有新版本。
  */
 export function SettingsEntry() {
-  const hasAccount = () => cloudState()?.state !== 'unavailable'
+  // 账号状态尚未取得时按没有账号处理：按有账号处理时，未配置云端服务的安装每次启动都先显示账号按钮再消失。
+  const hasAccount = () => {
+    const s = cloudState()
+    return s !== null && s.state !== 'unavailable'
+  }
   const signed = () => {
     const s = cloudState()
     return s?.state === 'signed_in' ? (s as SignedIn) : null
   }
   const accountDot = () => signed() !== null && (supportUnread() || announcementsUnread())
-  /** 账号状态尚未取得时显示「账号」，取得后为用户名（未设置时为邮箱）或「登录」。 */
-  const accountLabel = () =>
-    signed()
-      ? signed()?.name || signed()?.email
-      : cloudState()?.state === 'signed_out'
-        ? '登录'
-        : '账号'
+  /** 用户名（未设置时为邮箱）；未登录时为「登录」。 */
+  const accountLabel = () => (signed() ? signed()?.name || signed()?.email : '登录')
 
   return (
     <Show

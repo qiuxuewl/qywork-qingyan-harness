@@ -24,7 +24,14 @@ import {
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
-import { setComposerSeed, setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
+import {
+  setComposerSeed,
+  setComposerSeedAttachments,
+  setOpenFile,
+  setWorkspace,
+  type WorkspaceInfo,
+  workspace,
+} from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 import { syncViews } from './views/subscription.ts'
 
@@ -172,10 +179,10 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   const info = { id: ws.id, root: ws.rootPath, name: ws.name }
   // 记录键按响应中的项目读取：新建项目在此之前没有 id。
   const pick = rememberedOr(conversations, ws.id)
-  if (!pick) throw new Error('项目没有可用会话')
+  if (!pick) throw new Error('工作区没有可用会话')
   await switchTo(info, conversations, pick.id)
   const ms = Date.now() - started
-  if (ms >= 1000) report('info', '切换项目', { ms, conversations: conversations.length })
+  if (ms >= 1000) report('info', '切换工作区', { ms, conversations: conversations.length })
   // 桌面端记录最后打开的目录，下次启动时据此回到该项目。
   // 落盘失败不阻断切换：只影响下次启动的默认项目。
   if (isDesktopShell()) await rememberWorkspace(ws.rootPath).catch(() => {})
@@ -601,7 +608,7 @@ function reportEditFailure(id: string, action: string, error: unknown): void {
 }
 
 /**
- * 撤回到一条用户消息之前：服务端删除该消息与其后的全部记录，被撤回的正文放回输入框。
+ * 撤回到一条用户消息之前：服务端删除该消息与其后的全部记录，被撤回的正文与附件放回输入框。
  *
  * 重新读取之前先清空视图中的条目：历史加载按 id 合并已有条目，不清空时被撤回的条目仍留在会话流中。
  */
@@ -609,13 +616,14 @@ export async function rewindTo(messageId: string): Promise<void> {
   const id = state.activeConversation
   if (!id) return
   try {
-    const res = await client.api<{ message: { content: string } }>(
+    const res = await client.api<{ message: { content: string; attachments?: Attachment[] } }>(
       `/api/conversations/${encodeURIComponent(id)}/rewind`,
       { method: 'POST', body: JSON.stringify({ messageId }) },
     )
     setState('views', id, 'transcript', [])
     await reloadActiveConversation()
     if (res.message.content) setComposerSeed(res.message.content)
+    if (res.message.attachments?.length) setComposerSeedAttachments(res.message.attachments)
   } catch (e) {
     reportEditFailure(id, '撤回', e)
   }

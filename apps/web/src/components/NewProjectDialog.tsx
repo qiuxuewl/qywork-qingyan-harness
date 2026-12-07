@@ -96,12 +96,12 @@ export function NewProjectDialog(props: {
           <h2 class="confirm-title">新建工作区</h2>
 
           <label class="np-field">
-            <span class="np-label">项目名称</span>
+            <span class="np-label">工作区名称</span>
             <input
               class="np-input"
               type="text"
               value={name()}
-              placeholder={folder() ? '留空则使用文件夹名' : '例如：青学研上'}
+              placeholder={folder() ? '留空则使用文件夹名' : '例如：产品官网'}
               onInput={(e) => setName(e.currentTarget.value)}
             />
           </label>
@@ -154,7 +154,7 @@ export function NewProjectDialog(props: {
               disabled={busy() || !effectiveName()}
               onClick={() => void create()}
             >
-              {busy() ? '创建中…' : '创建项目'}
+              {busy() ? '创建中…' : '创建工作区'}
             </button>
           </div>
         </div>

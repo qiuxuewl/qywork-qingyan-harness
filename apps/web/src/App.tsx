@@ -226,7 +226,7 @@ export function App() {
     const ready = state.connection === 'ready'
     if (ready && !wasReady) {
       void restoreWorkspaceSession().catch((error) => {
-        const message = `恢复项目与会话失败：${error instanceof Error ? error.message : String(error)}`
+        const message = `恢复工作区与会话失败：${error instanceof Error ? error.message : String(error)}`
         setState('notice', { reason: 'restore_failed', message })
         report('warn', message)
       })

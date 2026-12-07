@@ -2,8 +2,10 @@
 
 import type { FollowUp } from '@qywork/core'
 import { For, Show } from 'solid-js'
+import { Portal } from 'solid-js/web'
 import { dropFollowUp, hasRun, state, steerFollowUp } from '../lib/store/index.ts'
 import { AttachmentThumb } from './AttachmentThumb.tsx'
+import { createConfirm } from './confirm-target.tsx'
 import { IconPencil, IconTrash } from './Icons.tsx'
 
 /**
@@ -18,7 +20,7 @@ import { IconPencil, IconTrash } from './Icons.tsx'
  *   动作、另两个词是状态，同一位置出现两种读法。
  *   档位由服务端在同一个同步块中裁决，此处只负责显示。
  * - **修改**：从队列删除原条目，把正文和附件放回输入框；修改后使用原发送入口。
- * - **删除**：删除后既不注入也不发送。
+ * - **删除**：经确认后删除，既不注入也不发送。正文只保存在队列中，删除后无法取回，因此不直接执行。
  *
  * **单行，固定高度（B9）**：正文长短不一，若高度由内容决定，删除按钮的位置会随之移动。
  * 不做悬停卡片：卡片承载的信息这一行已经显示。
@@ -27,6 +29,11 @@ export function FollowUpCards(props: {
   onEdit: (followUp: FollowUp) => void
   thumbProps: (path: string) => { localUrl?: string }
 }) {
+  const removal = createConfirm<FollowUp>({
+    title: (f) => `删除排队中的消息「${followUpLabel(f, 12)}」？`,
+    confirmLabel: '删除',
+    run: (f) => dropFollowUp(f.id),
+  })
   return (
     <Show when={state.followUps.length > 0}>
       <div class="followup-cards">
@@ -59,10 +66,7 @@ export function FollowUpCards(props: {
                 class="followup-text truncate"
                 data-tip={f.content || f.attachments?.map((a) => a.name).join('、')}
               >
-                {f.content ||
-                  (f.attachments?.length === 1
-                    ? f.attachments[0]?.name
-                    : `${f.attachments?.length ?? 0} 个附件`)}
+                {followUpLabel(f)}
               </span>
               <div class="followup-actions">
                 <button
@@ -86,7 +90,7 @@ export function FollowUpCards(props: {
                   type="button"
                   aria-label="删除"
                   data-tip="删除"
-                  onClick={() => dropFollowUp(f.id)}
+                  onClick={() => removal.ask(f)}
                 >
                   <IconTrash size={16} />
                 </button>
@@ -94,7 +98,21 @@ export function FollowUpCards(props: {
             </div>
           )}
         </For>
+        {/* 确认框挂到 body：面板放大时输入卡带有 transform，其中固定定位的浮层以输入卡为包含块，并随输入卡收起而隐藏。 */}
+        <Portal>
+          <removal.Dialog />
+        </Portal>
       </div>
     </Show>
   )
+}
+
+/** 一条排队消息的显示文字：正文，没有正文时为附件名或附件数。给出 `max` 时超出的部分以省略号代替。 */
+function followUpLabel(f: FollowUp, max?: number): string {
+  const text =
+    f.content.trim().replace(/s+/g, ' ') ||
+    (f.attachments?.length === 1
+      ? (f.attachments[0]?.name ?? '')
+      : `${f.attachments?.length ?? 0} 个附件`)
+  return max !== undefined && text.length > max ? `${text.slice(0, max)}…` : text
 }

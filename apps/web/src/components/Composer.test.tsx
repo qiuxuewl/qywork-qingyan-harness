@@ -753,6 +753,71 @@ describe('仅子 agent 运行中时主按钮仍是停止', () => {
   })
 })
 
+describe('撤回后放回输入框的附件', () => {
+  /** 原始失败形状：撤回一条带附件的消息，输入框只恢复正文，附件须重新选择。 */
+  test('一次性投递的附件并入待发送的附件，投递的信号随即清空', async () => {
+    const store = await import('../lib/store/index.ts')
+    store.setState({ activeConversation: 'cv_seed_files' })
+    const { dispose, host } = await mountComposer(false)
+    try {
+      store.setComposerSeedAttachments([
+        { type: 'file', name: '需求.md', mime: 'text/markdown', size: 0, path: 'D:/docs/需求.md' },
+      ])
+      await Promise.resolve()
+      const chips = [...host.querySelectorAll('.attach-row.pending .attach-chip.file')]
+      expect(chips.map((c) => c.getAttribute('data-tip'))).toEqual(['D:/docs/需求.md'])
+      expect(store.composerSeedAttachments()).toEqual([])
+    } finally {
+      dispose()
+      store.setState({ activeConversation: null })
+    }
+  })
+})
+
+describe('队列卡片的删除', () => {
+  /** 原始失败形状：点击队列卡片上的删除，排队中的消息立即消失，其正文只保存在队列中，无法取回。 */
+  test('先经确认：取消时不发送删除指令，确认后才发送', async () => {
+    const store = await import('../lib/store/index.ts')
+    store.setState({
+      activeConversation: 'cv_queue_drop',
+      followUps: [{ id: 'q_1', content: '顺带核对日志', steer: false }],
+    })
+    store.openView('cv_queue_drop')
+    const sent: unknown[] = []
+    const originalSend = store.client.send
+    store.client.send = ((command: unknown) => {
+      sent.push(command)
+      return true
+    }) as typeof store.client.send
+    const { dispose, host } = await mountComposer(false)
+    const button = (label: string) =>
+      // 确认框挂在 body 上，不在输入区之内。
+      [...document.querySelectorAll<HTMLButtonElement>('.confirm-dialog button')].find(
+        (b) => b.textContent?.trim() === label,
+      )
+    try {
+      const remove = () => host.querySelector<HTMLButtonElement>('.followup-act.danger')
+      remove()?.click()
+      expect(host.querySelector('.confirm-dialog')).toBeNull()
+      expect(document.querySelector('.confirm-title')?.textContent).toBe(
+        '删除排队中的消息「顺带核对日志」？',
+      )
+      button('取消')?.click()
+      expect(document.querySelector('.confirm-dialog')).toBeNull()
+      expect(sent).toEqual([])
+
+      remove()?.click()
+      button('删除')?.click()
+      expect(sent).toEqual([{ type: 'followup.drop', conversationId: 'cv_queue_drop', id: 'q_1' }])
+    } finally {
+      dispose()
+      store.client.send = originalSend
+      store.dropView('cv_queue_drop')
+      store.setState({ activeConversation: null, followUps: [] })
+    }
+  })
+})
+
 describe('视频附件', () => {
   /**
    * 要防止的形状：模型不接受原生视频时一律拦截，而后端对这种情况会把视频替换为一行说明，

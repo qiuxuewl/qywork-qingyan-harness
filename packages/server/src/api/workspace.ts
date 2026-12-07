@@ -209,9 +209,9 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      * 该状态没有终态。这一条仍是硬性规则。
      */
     if (id === d.workspaceId && listWorkspaces(d.store).length <= 1) {
-      return json({ error: '这是最后一个项目，请先添加其他项目再移除' }, 409)
+      return json({ error: '这是最后一个工作区，请先添加其他工作区再移除' }, 409)
     }
-    if (!removeWorkspace(d.store, id as never)) return json({ error: '项目不存在' }, 404)
+    if (!removeWorkspace(d.store, id as never)) return json({ error: '工作区不存在' }, 404)
     /*
      * 返回接下来应切换到的项目。客户端持有的 `?ws=` 指向刚被移除的项目，
      * 不提供去向时随后的每个请求都返回 404；由服务端直接给出，
@@ -239,13 +239,13 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
     if (typeof body?.name === 'string') {
       const name = body.name.trim()
       if (!name) return json({ error: '名称不能为空' }, 422)
-      if (!setWorkspaceName(d.store, id as never, name)) return json({ error: '项目不存在' }, 404)
+      if (!setWorkspaceName(d.store, id as never, name)) return json({ error: '工作区不存在' }, 404)
       return json({ ok: true })
     }
     if (typeof body?.pinned !== 'boolean')
       return json({ error: '缺少 pinned（布尔）或 name（字符串）' }, 422)
     if (!setWorkspacePinned(d.store, id as never, body.pinned)) {
-      return json({ error: '项目不存在，或已处于该状态' }, 404)
+      return json({ error: '工作区不存在，或已处于该状态' }, 404)
     }
     return json({ ok: true })
   }

@@ -85,6 +85,24 @@ test('慢请求与未收到响应的请求上报，快速请求与上报自身�
   ])
 })
 
+/** 原始失败形状：一份本机日志中有 85 条 ResizeObserver 的错误记录，它们不表示代码出错，并占用每页的错误上报额度。 */
+test('尺寸变化通知顺延的错误事件不上报，其他未处理的错误照常上报', () => {
+  const stop = log.observeClientErrors()
+  try {
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'ResizeObserver loop completed with undelivered notifications.',
+      }),
+    )
+    expect(queued()).toEqual([])
+    window.dispatchEvent(new ErrorEvent('error', { message: 'x is not defined' }))
+    expect(queued()).toHaveLength(1)
+    expect(JSON.stringify(queued())).toContain('未处理的错误：x is not defined')
+  } finally {
+    stop()
+  }
+})
+
 /**
  * 原始失败形状：「Stale read from <Show>」的记录只保留了前三帧，三帧都在框架内部，无法定位到组件。
  * 保留十余帧并去掉每帧的协议与主机，压缩后不超过服务端的字段上限。

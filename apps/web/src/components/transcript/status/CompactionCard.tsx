@@ -21,7 +21,8 @@ export function CompactionCard(props: { item: TranscriptItem }) {
       return c()?.reasonCode ? '上下文已收纳，摘要未完成' : '上下文已收纳，未调用模型'
     }
     const n = c()?.compactedMessages
-    return n ? `上下文已压缩，折叠 ${n} 轮` : '上下文已压缩'
+    // `compactedMessages` 是消息条数，不是轮数。
+    return n ? `上下文已压缩，折叠 ${n} 条消息` : '上下文已压缩'
   }
   return (
     <div

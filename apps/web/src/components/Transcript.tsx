@@ -73,6 +73,15 @@ export function ConversationStream(props: {
   const background = createMemo(() =>
     props.live() && props.closed() ? delegationStatus(props.items) : null,
   )
+  /** 撤回确认框的标题：写出该消息正文的开头，据此分辨是哪一条。只有附件的消息没有正文。 */
+  const rewindTitle = () => {
+    const id = pendingRewind()
+    const text = (props.items.find((item) => item.id === id)?.text ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
+    if (!text) return '撤回到该消息？'
+    return `撤回到「${text.length > 12 ? `${text.slice(0, 12)}…` : text}」？`
+  }
 
   return (
     <>
@@ -130,8 +139,8 @@ export function ConversationStream(props: {
         {/* 撤回的确认框位于滚动容器之外：各行带有 `content-visibility`，固定定位的浮层在行内以该行为包含块并被裁切。 */}
         <ConfirmDialog
           open={pendingRewind() !== null}
-          title="撤回到这条消息？"
-          message="这条消息及其后的全部内容将被删除，已写入的文件不会还原。"
+          title={rewindTitle()}
+          message="该消息及其后的全部内容将被删除，正文与附件放回输入框；已写入的文件不会还原。"
           confirmLabel="撤回"
           danger
           onConfirm={() => {

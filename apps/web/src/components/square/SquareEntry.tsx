@@ -5,13 +5,13 @@ import { setSquareOpen, squareOpen } from '../../lib/store/square.ts'
 import { IconGrid } from '../Icons.tsx'
 
 /**
- * 左栏底部的创作广场入口：常驻，只在未配置云端服务时不出现。不按账号状态显示或隐藏：账号状态在连接可用后
- * 经云端读取，按它显示时入口在每次刷新后先消失再出现。
- * 未登录时点击打开登录窗口；账号状态尚未取得时打开创作广场，弹窗在取得已登录状态后显示。
+ * 左栏底部的创作广场入口：未配置云端服务、或账号状态尚未取得时不出现。尚未取得时按未配置处理：
+ * 按已配置处理时，未配置云端服务的安装每次启动都先显示入口再消失。
+ * 未登录时点击打开登录窗口。
  */
 export function SquareEntry() {
   return (
-    <Show when={cloudState()?.state !== 'unavailable'}>
+    <Show when={cloudState() !== null && cloudState()?.state !== 'unavailable'}>
       <li>
         <button
           class="nav-item"

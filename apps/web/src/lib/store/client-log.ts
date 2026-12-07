@@ -96,6 +96,12 @@ export function compactStack(stack: string): string {
     .join(' | ')
 }
 
+/**
+ * 浏览器在一帧内没有投递完全部尺寸变化通知时派发的错误事件。通知顺延到下一帧投递，不丢失，也不表示代码出错。
+ * 不上报：它计入每页的错误上报额度（`ERRORS_PER_PAGE`），额度用完后其后的错误不再上报。
+ */
+const RESIZE_OBSERVER_NOTICE = /^ResizeObserver loop /
+
 /** 未处理的错误与拒绝。返回解除监听的函数。 */
 export function observeClientErrors(): () => void {
   const record = (message: string, stack: string | undefined) => {
@@ -103,7 +109,10 @@ export function observeClientErrors(): () => void {
     errors++
     report('error', message, stack ? { stack: compactStack(stack) } : undefined)
   }
-  const onError = (e: ErrorEvent) => record(`未处理的错误：${e.message}`, e.error?.stack)
+  const onError = (e: ErrorEvent) => {
+    if (RESIZE_OBSERVER_NOTICE.test(e.message)) return
+    record(`未处理的错误：${e.message}`, e.error?.stack)
+  }
   const onRejection = (e: PromiseRejectionEvent) => {
     const r = e.reason
     record(

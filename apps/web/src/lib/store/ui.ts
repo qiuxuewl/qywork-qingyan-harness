@@ -6,7 +6,12 @@
  * 记录在本机的 IndexedDB 中（`panel-record.ts`），应用重启后同样恢复（`panels`）。浮层计数等一次操作过程中的状态不记录。
  */
 
-import { type FollowUpMode, type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
+import {
+  type Attachment,
+  type FollowUpMode,
+  type SharedPanelTab,
+  sharedPanelTabId,
+} from '@qywork/core'
 import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
 import { readSession, sessionSignal, writeSession } from '../session.ts'
@@ -1064,6 +1069,12 @@ export const [workspace, setWorkspace] = sessionSignal<WorkspaceInfo | null>(
  * 无法填写完整（技能需要正文与触发条件，插件需要代码），因此将初始指令交给模型处理。
  */
 export const [composerSeed, setComposerSeed] = createSignal<string | null>(null)
+
+/**
+ * 一次性投递给输入框的附件，`Composer` 读取后并入待发送的附件并清空本信号。撤回一条带附件的消息时使用：
+ * 附件按路径引用，放回后不必重新选择文件。与 `composerSeed` 分开投递：消息可以只有附件而没有正文。
+ */
+export const [composerSeedAttachments, setComposerSeedAttachments] = createSignal<Attachment[]>([])
 
 /** 窄屏：右侧面板覆盖全屏、侧栏改为抽屉。断点与样式表的 `max-width: 820px` 相同。 */
 export function narrowScreen(): boolean {

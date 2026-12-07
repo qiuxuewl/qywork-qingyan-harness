@@ -192,7 +192,7 @@ export function ProjectRow(props: {
         class="icon-btn project-new"
         type="button"
         aria-label="新建对话"
-        data-tip="在此项目中新建对话"
+        data-tip="在此工作区中新建对话"
         onClick={() => props.onNewChat?.()}
       >
         <IconNewChat size={14} />
@@ -238,7 +238,7 @@ export function ProjectRow(props: {
               onClick={() => void run(() => pinKnownWorkspace(props.workspace.id, !pinned()))}
             >
               <IconPin size={14} />
-              {pinned() ? '取消置顶' : '置顶项目'}
+              {pinned() ? '取消置顶' : '置顶工作区'}
             </button>
 
             {/* 只有桌面外壳能调用系统文件管理器。 */}
@@ -255,7 +255,7 @@ export function ProjectRow(props: {
 
             <button type="button" role="menuitem" onClick={() => setArmed('archive')}>
               <IconArchive size={14} />
-              归档聊天
+              归档会话
             </button>
 
             {/* 当前项目也能移除，服务端会指定接下来切换到哪个项目。只有最后一个项目才返回 409，
@@ -281,7 +281,7 @@ export function ProjectRow(props: {
             ? '仅从列表中移除，不改动本机文件。'
             : '现有会话将不再显示，数据不会删除。'
         }
-        confirmLabel={armed() === 'remove' ? '移除项目' : '归档'}
+        confirmLabel={armed() === 'remove' ? '移除工作区' : '归档'}
         danger={armed() === 'remove'}
         onConfirm={() => void run(confirmed)}
         onCancel={() => setArmed(null)}

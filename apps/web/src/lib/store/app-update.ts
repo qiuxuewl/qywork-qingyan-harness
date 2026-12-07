@@ -46,19 +46,21 @@ export async function actOnUpdate(action: UpdateAction): Promise<void> {
   }
 }
 
-/** 下载状态由发起下载的一方持有，界面卸载时不取消下载。 */
-export function observeAppUpdate(): () => void {
+/** 下载状态由发起下载的一方持有，界面卸载时不取消下载。`intervalMs` 是两次读取的间隔，测试中传入较小的值。 */
+export function observeAppUpdate(intervalMs = 1000): () => void {
   if (!sourceEndpoint() && !isDesktopShell()) return () => {}
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const poll = async () => {
+    let next: UpdateSnapshot | null = null
     try {
-      const next = await request('status')
+      next = await request('status')
       if (!stopped) setSnapshot(next)
     } catch {
       /* 重启期间保留最后一份状态，连接恢复后继续读取。 */
     }
-    if (!stopped) timer = setTimeout(() => void poll(), 1000)
+    // 手动更新模式下外壳不检查也不下载，状态不随时间变化：读取到一次即停止，不再每秒读取。
+    if (!stopped && next?.mode !== 'manual') timer = setTimeout(() => void poll(), intervalMs)
   }
   void poll()
   return () => {

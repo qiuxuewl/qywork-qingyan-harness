@@ -2209,3 +2209,55 @@ describe('面板中的回执', () => {
     }
   })
 })
+
+/** 原始失败形状：点击终端页签的 ×，其中的 shell 与正在运行的命令立即结束，没有确认。 */
+test('关闭终端页签先经确认，取消后页签保留；文件页签直接关闭', async () => {
+  const store = await import('../lib/store/index.ts')
+  const originalApi = store.client.api
+  store.client.api = async <T,>(path: string): Promise<T> => {
+    if (path.startsWith('/api/files/tree')) return { nodes: [] } as T
+    if (path.startsWith('/api/files/preview'))
+      return { path: 'a.bin', kind: 'binary', note: '测试预览', truncated: false } as T
+    if (path.startsWith('/api/panel/tabs')) return { ok: true } as T
+    throw new Error(`未预期请求：${path}`)
+  }
+  restoreApi = () => {
+    store.client.api = originalApi
+  }
+  store.setWorkspace({ id: 'ws_tab_close', root: 'C:/work', name: 'work' })
+  store.setSidePanel('files')
+  store.openPanelTab('terminal')
+  const terminal = store.panelTabs().find((t) => t.kind === 'terminal')
+  expect(terminal).toBeDefined()
+  const { render } = await import('solid-js/web')
+  const { default: SidePanel } = await import('./SidePanel.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  dispose = render(() => <SidePanel />, host as unknown as HTMLElement)
+  const close = (title: string) =>
+    host.querySelector<HTMLButtonElement>(`.tab-close[aria-label="关闭 ${title}"]`)
+  const dialogButton = (label: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('.confirm-dialog button')].find(
+      (b) => b.textContent?.trim() === label,
+    )
+
+  close(terminal!.title)?.click()
+  expect(host.querySelector('.confirm-title')?.textContent).toBe(`关闭「${terminal!.title}」？`)
+  expect(store.panelTabs().some((t) => t.id === terminal!.id)).toBe(true)
+  dialogButton('取消')?.click()
+  expect(host.querySelector('.confirm-dialog')).toBeNull()
+  expect(store.panelTabs().some((t) => t.id === terminal!.id)).toBe(true)
+
+  close(terminal!.title)?.click()
+  dialogButton('关闭')?.click()
+  expect(store.panelTabs().some((t) => t.id === terminal!.id)).toBe(false)
+
+  store.openFileTab('docs/a.bin')
+  await waitFor(
+    () => store.panelTabs().some((t) => t.kind === 'file'),
+    () => JSON.stringify(store.panelTabs()),
+  )
+  close('a.bin')?.click()
+  expect(host.querySelector('.confirm-dialog')).toBeNull()
+  expect(store.panelTabs().some((t) => t.kind === 'file')).toBe(false)
+})

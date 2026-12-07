@@ -15,7 +15,7 @@ import { createConfirm } from '../confirm-target.tsx'
 import { IconTrash } from '../Icons.tsx'
 import { LoadState } from './LoadState.tsx'
 import { EmptyBox, EntryCard, Section } from './Page.tsx'
-import { ScopeTabs, ShadowTag } from './Scope.tsx'
+import { ScopeTabs, ShadowTag, scopeLabel } from './Scope.tsx'
 import { newSkillPrompt } from './ScopePrompts.ts'
 import { SkillImportDialog } from './SkillImportDialog.tsx'
 
@@ -84,7 +84,10 @@ export default function SkillsSettings() {
       const r = await importSkill(scope(), path)
       setOkMsg(
         r.installed
-          .map((s) => `已导入 ${s.name}${s.active ? '' : `，当前生效的是 ${s.effective.scope} 层`}`)
+          .map(
+            (s) =>
+              `已导入 ${s.name}${s.active ? '' : `，当前生效的是${scopeLabel(s.effective.scope)}层`}`,
+          )
           .join('；'),
       )
     } finally {

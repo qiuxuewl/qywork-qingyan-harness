@@ -41,20 +41,10 @@ interface Item {
 const GROUPS: Item[][] = [
   [
     { id: 'general', label: '通用', icon: IconSettings },
-    // 两页都只涉及自行添加的接口：账号的积分消耗在账号弹窗中按云端统计，不计入这两页。
-    {
-      id: 'models',
-      label: '模型',
-      icon: IconPackage,
-      desc: '自行添加的接口，消耗计入「用量」，不计入账号积分',
-    },
+    // 说明中不提账号积分：未配置云端服务的安装没有账号，界面上没有可以查看积分的位置。
+    { id: 'models', label: '模型', icon: IconPackage, desc: '消耗计入「用量」' },
     // 用量紧随模型：先选择模型，再查看其花费。
-    {
-      id: 'usage',
-      label: '用量',
-      icon: IconActivity,
-      desc: '只统计自行添加的接口；账号积分的消耗在账号中查看',
-    },
+    { id: 'usage', label: '用量', icon: IconActivity },
     { id: 'modules', label: '模块', icon: IconCanvas },
   ],
   [
@@ -69,7 +59,7 @@ const GROUPS: Item[][] = [
       id: 'prompts',
       label: '提示词',
       icon: IconFileText,
-      desc: '对全部项目生效，下一条消息起使用',
+      desc: '对全部工作区生效，下一条消息起使用',
     },
     { id: 'memory', label: '记忆', icon: IconBrain, desc: '索引随每轮请求发送，正文按需读取' },
     {
@@ -89,10 +79,10 @@ const GROUPS: Item[][] = [
       id: 'plugins',
       label: '插件',
       icon: IconPlug,
-      desc: '为模型提供工具，全局安装对所有项目生效，重启后加载',
+      desc: '为模型提供工具，全局安装对所有工作区生效，重启后加载',
     },
     { id: 'schedules', label: '定时任务', icon: IconClock },
-    { id: 'team', label: 'Agent Team', icon: IconUsers, desc: '多角色编排，作用域为当前项目' },
+    { id: 'team', label: 'Agent Team', icon: IconUsers, desc: '多角色编排，作用域为当前工作区' },
   ],
 ]
 

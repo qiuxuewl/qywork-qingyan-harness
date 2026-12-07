@@ -283,7 +283,7 @@ async function ensureStarted(id: string, pane: Pane): Promise<void> {
   if (pane.started) return
   const ws = workspace()
   if (!ws) {
-    markGone(id, pane, 'open', new Error('没有打开的项目'))
+    markGone(id, pane, 'open', new Error('没有打开的工作区'))
     return
   }
   pane.started = true

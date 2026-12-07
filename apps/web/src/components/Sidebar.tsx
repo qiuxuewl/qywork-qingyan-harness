@@ -248,7 +248,7 @@ export function Sidebar(props: { onClose?: () => void }) {
             而两者的后续操作完全不同：不显示错误时，用户会认为项目已全部丢失。 */}
         <Show when={known.error}>
           <div class="side-error">
-            无法加载项目列表
+            无法加载工作区列表
             <button class="btn-ghost sm" type="button" onClick={() => void refetchWorkspaces()}>
               重试
             </button>

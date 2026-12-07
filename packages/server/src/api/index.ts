@@ -97,7 +97,7 @@ export async function handleApi(url: URL, req: Request, d: ApiDeps): Promise<Res
   const ws = resolveWorkspace(d.store, url)
   if (!ws) {
     // 显式指定了不存在的项目：返回 404。静默替换为其他项目等于在用户选定 A 的位置上读写 B。
-    if (url.searchParams.get('ws')) return json({ error: '项目不存在' }, 404)
+    if (url.searchParams.get('ws')) return json({ error: '工作区不存在' }, 404)
     /*
      * 尚无任何项目。只放行列出项目与添加项目的路径：第一个项目经由该路径添加，
      * 全部拦截则永远无法添加。其余请求一律返回 404，而不是把空字符串当作根目录继续执行：
