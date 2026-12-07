@@ -8,7 +8,11 @@ import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { IconArchive, IconMore, IconPencil, IconTrash } from './Icons.tsx'
 
 /**
- * 一行会话：标题 + 最近修改时间 + `⋯` 菜单（重命名 / 归档 / 删除）。在行上按右键打开同一个菜单。
+ * 一行会话：标题 + 最近修改时间 + 行内的归档与删除 + `⋯` 菜单（重命名 / 归档 / 删除）。在行上按右键打开同一个菜单。
+ *
+ * 归档与删除在行内各有一个按钮：指针悬停或键盘焦点进入本行时显示，占用最近修改时间的位置。
+ * 两者仍经确认弹窗执行，弹窗标题带会话标题。不支持悬停的设备上不显示行内按钮，操作经 `⋯` 菜单进行：
+ * 三个按钮常驻时标题只剩几个字的宽度。
  *
  * 整行是 button，`⋯` 也是 button，**两个 button 不能嵌套**（浏览器会把内层移出，
  * 点击区域随之错位），因此外层只能是 div。
@@ -92,6 +96,9 @@ export function ConversationRow(props: {
     }
   }
 
+  /** 空标题与会话列表的写法一致。 */
+  const title = () => props.conversation.title || '新对话'
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: 右键是指针设备上的第二个入口，键盘经可聚焦的 `⋯` 按钮打开同一菜单
     <div
@@ -110,7 +117,7 @@ export function ConversationRow(props: {
         fallback={
           <>
             <button class="conv-open" type="button" onClick={() => props.onOpen()}>
-              <span class="truncate">{props.conversation.title || '新对话'}</span>
+              <span class="truncate">{title()}</span>
               {/* `aria-hidden`：它与会话流中的读数条重复，屏幕阅读器已播报过该信息。 */}
               <Show when={props.running}>
                 <span class="conv-run" aria-hidden="true">
@@ -125,6 +132,33 @@ export function ConversationRow(props: {
 
             <span class="conv-time">{fmtWhen(props.conversation.updatedAt)}</span>
 
+            <div class="conv-actions">
+              <button
+                class="icon-btn conv-act"
+                type="button"
+                aria-label={`归档 ${title()}`}
+                data-tip="归档"
+                onClick={() => {
+                  setMenuOpen(false)
+                  setArmed('archive')
+                }}
+              >
+                <IconArchive size={14} />
+              </button>
+              <button
+                class="icon-btn conv-act danger"
+                type="button"
+                aria-label={`删除 ${title()}`}
+                data-tip="删除"
+                onClick={() => {
+                  setMenuOpen(false)
+                  setArmed('delete')
+                }}
+              >
+                <IconTrash size={14} />
+              </button>
+            </div>
+
             <div
               class="conv-menu-wrap"
               ref={(el) => {
@@ -135,7 +169,7 @@ export function ConversationRow(props: {
                 class="icon-btn conv-more"
                 ref={moreEl}
                 type="button"
-                aria-label={`${props.conversation.title || '新对话'} 的更多操作`}
+                aria-label={`${title()} 的更多操作`}
                 aria-expanded={menuOpen()}
                 onClick={() => {
                   setMenuOpen(!menuOpen())
@@ -178,6 +212,7 @@ export function ConversationRow(props: {
         }
       >
         <RenameInput
+          class="conv-rename"
           value={props.conversation.title}
           onCancel={() => setRenaming(false)}
           onSubmit={(title) => {
@@ -190,11 +225,7 @@ export function ConversationRow(props: {
       {/* 确认使用弹窗，不在行内就地展开：232px 宽的侧栏无法容纳。 */}
       <ConfirmDialog
         open={armed() !== null}
-        title={
-          armed() === 'delete'
-            ? `删除会话「${props.conversation.title || '新对话'}」？`
-            : '归档会话？'
-        }
+        title={`${armed() === 'delete' ? '删除' : '归档'}会话「${title()}」？`}
         message={armed() === 'delete' ? undefined : '归档后无法在界面中恢复。'}
         confirmLabel={armed() === 'delete' ? '删除' : '归档'}
         danger={armed() === 'delete'}
@@ -213,12 +244,13 @@ export function ConversationRow(props: {
 }
 
 /**
- * 行内重命名。
+ * 行内重命名，会话行与项目行共用；`class` 由调用方给出，两处的缩进不同。
  *
  * **自行获取焦点，不使用 `autofocus`**：该属性只在文档解析时生效，而该输入框是动态插入的。
  * 随之失效的还有失焦即取消（从未获得焦点就不会失焦），输入框将无法退出。
  */
-function RenameInput(props: {
+export function RenameInput(props: {
+  class: string
   value: string
   onSubmit: (title: string) => void
   onCancel: () => void
@@ -241,7 +273,7 @@ function RenameInput(props: {
 
   return (
     <input
-      class="conv-rename"
+      class={props.class}
       ref={input}
       value={name()}
       onInput={(e) => setName(e.currentTarget.value)}

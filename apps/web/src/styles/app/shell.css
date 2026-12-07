@@ -363,6 +363,49 @@
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
+/*
+ * 行内的归档与删除：指针悬停或键盘焦点进入本行时显示，同时隐藏最近修改时间，两者占用同一段行尾。
+ * 标题左对齐，行尾宽度变化只改变标题的截断位置，文字不移动。
+ * `:has(:focus-visible)` 的理由同 `.conv-more`。不支持悬停的设备上不显示：操作经 `⋯` 菜单进行。
+ */
+.conv-actions {
+  flex: none;
+  display: none;
+}
+.conv-act {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.conv-act.danger:hover {
+  color: var(--danger);
+}
+@media (hover: hover) {
+  .conv-row:hover .conv-actions,
+  .conv-row:has(:focus-visible) .conv-actions {
+    display: flex;
+  }
+  .conv-row:hover .conv-time,
+  .conv-row:has(:focus-visible) .conv-time {
+    display: none;
+  }
+}
+/* 列表末尾的「显示全部 / 只显示最近几条」：缩进与会话标题对齐，字号与最近修改时间相同，不与会话行混淆。 */
+.conv-fold {
+  width: 100%;
+  padding: 4px var(--s-2) 4px calc(var(--s-2) * 2 + 15px);
+  border-radius: var(--r-xs);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  text-align: left;
+  transition:
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+.conv-fold:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
 /* 行内改名。**高度必须与 `.conv-open` 相等**（内距 5px + 1px 边框 = `.conv-open` 的内距 6px），
    否则改名时行高变化，列表整体位移。 */
 .conv-rename {
@@ -529,8 +572,8 @@
  * 8(project-open) = 24，比 `+` 与齿轮图标偏右 8px。
  */
 /*
- * 色阶与字重与 `.nav-item` 一致：项目行与「系统设置」是同一级导航项，
- * 加粗或加深后会被视为标题。层级由缩进表达（会话缩进在其下方），不由字重表达。
+ * 项目行使用主文字色、较重的字重与常驻的底色，与其下的会话行区分：两者只靠缩进与字号区分时，
+ * 项目多、会话多的列表中无法一眼找到项目的起点。底色取悬停色，悬停时加深一档（见下方的 hover 规则）。
  */
 .project-head {
   display: flex;
@@ -539,9 +582,10 @@
   width: 100%;
   padding: 0;
   border-radius: var(--r-xs);
-  color: var(--text-secondary);
+  background: var(--bg-hover);
+  color: var(--text-primary);
   font-size: var(--fs-md);
-  font-weight: 400;
+  font-weight: 600;
   text-align: left;
   transition:
     background var(--t-fast) var(--ease),
@@ -556,7 +600,7 @@
  * 指示当前将点击哪个图标，二者用途不同。
  */
 .project-head:hover {
-  background: var(--bg-hover);
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 .project-name {
@@ -590,6 +634,26 @@
 .pinned-mark {
   color: var(--accent);
 }
+/* 当前项目：行的左沿有一条强调色的竖线。会话行的选中底色只在该项目展开时可见，收起时由此标明当前所在的项目。
+   用内阴影绘制，不占宽度：改用边框时当前项目的图标比其他项目偏右。 */
+.project-head.current {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* 行内改名。高度与 `.project-open` 相等（内距 3px + 1px 边框 = `.project-open` 的内距 4px），改名时行高不变。
+   左侧留出图标与间隙的宽度，输入的文字与名称的第一个字对齐。 */
+.project-rename {
+  flex: 1;
+  min-width: 0;
+  margin: 0 var(--s-1) 0 calc(var(--s-2) * 2 + 15px - var(--s-1) - 1px);
+  padding: 3px var(--s-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xs);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  font-weight: 400;
+  line-height: inherit;
+}
 
 /* ── `⋯` 菜单 ──
    **不设 position**：菜单为 fixed 定位，坐标由 `AnchoredMenu` 写入 style，
@@ -618,6 +682,7 @@
    位于三个按钮的基准规则之后，同等优先级时后出现的规则生效。 */
 @media (pointer: coarse) {
   .conv-more,
+  .conv-act,
   .project-new,
   .project-more {
     width: 28px;

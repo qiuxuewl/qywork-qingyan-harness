@@ -54,6 +54,7 @@ import {
   markProviderRequestContent,
   markProviderRequestHeaders,
   markProviderRequestSent,
+  normalizeWorkspaceRoot,
   openProviderRequest,
   recordProviderRequestDiagnostic,
   recordUsage,
@@ -278,6 +279,33 @@ describe('移除项目', () => {
     expect((await patchPin(oldId, true, d))?.status).toBe(404)
     const bad = await call(`/api/workspaces/${oldId}`, { method: 'PATCH', body: '{}' }, d)
     expect(bad?.status).toBe(422)
+  })
+
+  const patchName = (id: string, name: string, d: ApiDeps) =>
+    call(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }, d)
+
+  /** 原始失败形状：项目建立之后名称无法修改，只能移除后以新名称重新添加。 */
+  test('改名只改显示名：根目录与顺序不变，再次切换到该项目后名称保留', async () => {
+    const { d, oldId } = twoWorkspaces()
+    const before = listWorkspaces(d.store).map((w) => String(w.id))
+
+    expect((await patchName(oldId, '  归档资料  ', d))?.status).toBe(200)
+    const renamed = getWorkspace(d.store, oldId as never)
+    expect(renamed?.name).toBe('归档资料')
+    expect(renamed?.rootPath).toBe(normalizeWorkspaceRoot('/ws/old'))
+    expect(listWorkspaces(d.store).map((w) => String(w.id))).toEqual(before)
+
+    // 切换项目的请求不带名称，沿用账本中已有的名称。
+    const known = getWorkspaceByPath(d.store, '/ws/old')
+    upsertWorkspace(d.store, '/ws/old', known?.name ?? 'old')
+    expect(getWorkspace(d.store, oldId as never)?.name).toBe('归档资料')
+  })
+
+  test('改名：空名称返回 422 且不落盘，项目不存在返回 404', async () => {
+    const { d, oldId } = twoWorkspaces()
+    expect((await patchName(oldId, '   ', d))?.status).toBe(422)
+    expect(getWorkspace(d.store, oldId as never)?.name).toBe('old')
+    expect((await patchName('ws_missing', '新名称', d))?.status).toBe(404)
   })
 
   test('归档将现有会话移出列表，之后新建的会话照常显示', async () => {

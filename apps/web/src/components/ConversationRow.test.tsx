@@ -4,6 +4,7 @@
  * 另覆盖重命名输入框的失焦：失焦即提交，Esc 不提交。原始失败形状：手机键盘的「完成」只使输入框失焦，
  * 失焦即取消时输入的名称被丢弃。
  * 另覆盖会话行与项目行（`ProjectRow.tsx`）的右键：打开与 `⋯` 相同的菜单。原始失败形状：在行上按右键没有菜单。
+ * 另覆盖左栏的三项：会话行行内的归档与删除、每个项目默认列出的会话数（`Sidebar.tsx`）、项目的重命名。
  *
  * 原始失败形状：会话已删除、空间未回收，而界面上没有任何提示。服务端分别返回这两件事
  * （`{ ok: true, reclaimError }`），前端也必须分别处理：会话行照常消失，该提示显示在既有的提示区域中，
@@ -50,7 +51,12 @@ const CONVERSATION: ConversationSummary = {
 
 beforeEach(async () => {
   const store = await import('../lib/store/index.ts')
-  store.setState({ connection: 'ready', conversations: [CONVERSATION], activeConversation: null })
+  // 每个用例使用一份副本：store 就地修改列表中的对象，改名的用例会改写共用的 `CONVERSATION`。
+  store.setState({
+    connection: 'ready',
+    conversations: [{ ...CONVERSATION }],
+    activeConversation: null,
+  })
   store.setWorkspace({ id: 'ws_1', root: 'C:\\work', name: 'work' })
 })
 
@@ -77,8 +83,19 @@ async function waitFor(done: () => boolean, detail: () => string) {
   throw new Error(`界面未在时限内更新：${detail()}`)
 }
 
-/** 挂载侧栏需要一份项目清单；删除请求按调用方提供的应答返回，重命名请求的标题记入 `renamed`。 */
-async function mountSidebar(onDelete: () => unknown, renamed: string[] = []) {
+/** 项目清单中 `ws_1` 的名称；项目改名的请求改写它，随后的清单请求返回新名称。 */
+let projectName = 'work'
+
+/**
+ * 挂载侧栏需要一份项目清单；删除请求按调用方提供的应答返回，重命名请求的标题记入 `renamed`。
+ * `other` 处理其余请求，返回 undefined 时按未预期请求处理。
+ */
+async function mountSidebar(
+  onDelete: () => unknown,
+  renamed: string[] = [],
+  other?: (path: string, init?: RequestInit) => unknown,
+) {
+  projectName = 'work'
   const store = await import('../lib/store/index.ts')
   const original = store.client.api
   ;(
@@ -90,7 +107,7 @@ async function mountSidebar(onDelete: () => unknown, renamed: string[] = []) {
           {
             id: 'ws_1',
             rootPath: 'C:\\work',
-            name: 'work',
+            name: projectName,
             lastOpenedAt: 1,
             conversations: 1,
           },
@@ -103,6 +120,8 @@ async function mountSidebar(onDelete: () => unknown, renamed: string[] = []) {
       renamed.push(title)
       return { conversation: { ...CONVERSATION, title } }
     }
+    const answered = other?.(path, init)
+    if (answered !== undefined) return answered
     throw new Error(`未预期请求：${path}`)
   }
   restoreApi = () => {
@@ -358,5 +377,234 @@ describe('重命名输入框的失焦', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(renamed).toEqual([])
     expect(host.querySelector('.conv-rename')).toBeNull()
+  })
+})
+
+/** 列出 `count` 条会话，标题依次为「会话 1」至「会话 count」，先后顺序即列表顺序。 */
+function conversations(count: number): ConversationSummary[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...CONVERSATION,
+    id: `cv_${i + 1}` as ConversationSummary['id'],
+    title: `会话 ${i + 1}`,
+  }))
+}
+
+const titles = (host: HTMLElement) =>
+  [...host.querySelectorAll('.conv-open .truncate')].map((el) => el.textContent)
+
+describe('会话行行内的归档与删除', () => {
+  /** 原始失败形状：归档与删除只在 `⋯` 菜单与右键菜单中，每次操作都要先打开菜单。 */
+  test('行内「删除」打开带会话标题的确认框，取消不删除', async () => {
+    let deleted = 0
+    const host = await mountSidebar(() => {
+      deleted += 1
+      return { ok: true }
+    })
+    const act = host.querySelector<HTMLButtonElement>('.conv-act.danger')!
+    expect(act.getAttribute('aria-label')).toBe('删除 删掉这一条')
+    act.click()
+    await waitFor(
+      () => host.querySelector('[role="alertdialog"]') !== null,
+      () => '确认框未显示',
+    )
+    const dialog = host.querySelector('[role="alertdialog"]')!
+    expect(dialog.querySelector('.confirm-title')?.textContent).toBe('删除会话「删掉这一条」？')
+    // 没有经过菜单。
+    expect(host.querySelector('.conv-menu')).toBeNull()
+    dialog.querySelector<HTMLButtonElement>('.btn-ghost')!.click()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(deleted).toBe(0)
+    expect(host.querySelectorAll('.conv-row')).toHaveLength(1)
+  })
+
+  test('行内「归档」的确认框带会话标题，确认后发出归档请求并移除该行', async () => {
+    const archived: string[] = []
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path.endsWith('/archive') && init?.method === 'POST') {
+          archived.push(path)
+          return { ok: true }
+        }
+        // 归档当前项目的最后一条会话之后，界面重新读取列表。
+        if (path.startsWith('/api/conversations')) return { conversations: [] }
+        return undefined
+      },
+    )
+    const act = host.querySelector<HTMLButtonElement>('.conv-act:not(.danger)')!
+    expect(act.getAttribute('aria-label')).toBe('归档 删掉这一条')
+    act.click()
+    await waitFor(
+      () => host.querySelector('[role="alertdialog"]') !== null,
+      () => '确认框未显示',
+    )
+    const dialog = host.querySelector('[role="alertdialog"]')!
+    expect(dialog.querySelector('.confirm-title')?.textContent).toBe('归档会话「删掉这一条」？')
+    dialog.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!.click()
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 0,
+      () => host.textContent ?? '',
+    )
+    expect(archived).toEqual(['/api/conversations/cv_1/archive'])
+  })
+})
+
+describe('每个项目默认列出的会话数', () => {
+  /** 原始失败形状：一个项目的会话全部列出，会话多时其余项目被推到视野之外。 */
+  test('超过 5 条时只列出最近 5 条，按钮展开为全部并可收回', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const store = await import('../lib/store/index.ts')
+    store.setState({ conversations: conversations(8), activeConversation: 'cv_1' })
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 5,
+      () => titles(host).join(),
+    )
+    expect(titles(host)).toEqual(['会话 1', '会话 2', '会话 3', '会话 4', '会话 5'])
+    const fold = () => host.querySelector<HTMLButtonElement>('.conv-fold')!
+    expect(fold().textContent).toBe('显示全部 8 条')
+    expect(fold().getAttribute('aria-expanded')).toBe('false')
+
+    fold().click()
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 8,
+      () => titles(host).join(),
+    )
+    expect(fold().textContent).toBe('只显示最近 5 条')
+    expect(fold().getAttribute('aria-expanded')).toBe('true')
+
+    fold().click()
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 5,
+      () => titles(host).join(),
+    )
+  })
+
+  test('不超过 5 条时全部列出，没有展开按钮', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const store = await import('../lib/store/index.ts')
+    store.setState({ conversations: conversations(5), activeConversation: 'cv_1' })
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 5,
+      () => titles(host).join(),
+    )
+    expect(host.querySelector('.conv-fold')).toBeNull()
+  })
+
+  test('当前会话与正在执行的会话不在最近 5 条中时仍然列出', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const store = await import('../lib/store/index.ts')
+    store.setState({
+      conversations: conversations(9),
+      activeConversation: 'cv_7',
+      busyConversations: ['cv_9'],
+    })
+    await waitFor(
+      () => host.querySelectorAll('.conv-row').length === 7,
+      () => titles(host).join(),
+    )
+    expect(titles(host)).toEqual([
+      '会话 1',
+      '会话 2',
+      '会话 3',
+      '会话 4',
+      '会话 5',
+      '会话 7',
+      '会话 9',
+    ])
+    expect(host.querySelector('.conv-row.active .truncate')?.textContent).toBe('会话 7')
+    store.setState({ busyConversations: [] })
+  })
+})
+
+describe('项目行', () => {
+  /** 原始失败形状：项目建立之后名称无法修改。 */
+  test('菜单中的「重命名」在行内编辑名称，回车后提交并显示新名称', async () => {
+    const patched: unknown[] = []
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (path === '/api/workspaces/ws_1' && init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body)) as { name: string }
+          patched.push(body)
+          projectName = body.name
+          return { ok: true }
+        }
+        return undefined
+      },
+    )
+    host.querySelector<HTMLButtonElement>('.project-more')?.click()
+    await waitFor(
+      () => host.querySelector('.project-menu') !== null,
+      () => '菜单未展开',
+    )
+    const items = [...host.querySelectorAll<HTMLButtonElement>('.project-menu [role="menuitem"]')]
+    expect(items[0]?.textContent?.trim()).toBe('重命名')
+    items[0]?.click()
+    await waitFor(
+      () => host.querySelector('.project-rename') !== null,
+      () => '输入框未显示',
+    )
+    const input = host.querySelector<HTMLInputElement>('.project-rename')!
+    expect(input.value).toBe('work')
+    input.value = '资料整理'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await waitFor(
+      () => host.querySelector('.project-name')?.textContent === '资料整理',
+      () => host.querySelector('.project-head')?.textContent ?? '',
+    )
+    expect(patched).toEqual([{ name: '资料整理' }])
+    expect(host.querySelector('.project-rename')).toBeNull()
+  })
+
+  test('名称未改动时不发出请求', async () => {
+    const patched: unknown[] = []
+    const host = await mountSidebar(
+      () => ({ ok: true }),
+      [],
+      (path, init) => {
+        if (init?.method === 'PATCH') {
+          patched.push(path)
+          return { ok: true }
+        }
+        return undefined
+      },
+    )
+    host.querySelector<HTMLButtonElement>('.project-more')?.click()
+    await waitFor(
+      () => host.querySelector('.project-menu') !== null,
+      () => '菜单未展开',
+    )
+    host.querySelector<HTMLButtonElement>('.project-menu [role="menuitem"]')?.click()
+    await waitFor(
+      () => host.querySelector('.project-rename') !== null,
+      () => '输入框未显示',
+    )
+    host
+      .querySelector<HTMLInputElement>('.project-rename')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await waitFor(
+      () => host.querySelector('.project-rename') === null,
+      () => '输入框未移除',
+    )
+    expect(patched).toEqual([])
+  })
+
+  test('当前项目带 current 标记，展开与收起切换文件夹图标所在的按钮状态', async () => {
+    const host = await mountSidebar(() => ({ ok: true }))
+    const head = host.querySelector('.project-head')!
+    expect(head.classList.contains('current')).toBe(true)
+    const open = host.querySelector<HTMLButtonElement>('.project-open')!
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    open.click()
+    await waitFor(
+      () => host.querySelector('.project-open')?.getAttribute('aria-expanded') === 'false',
+      () => '项目未收起',
+    )
+    expect(host.querySelectorAll('.conv-row')).toHaveLength(0)
+    // 收起后仍标明当前所在的项目。
+    expect(host.querySelector('.project-head')?.classList.contains('current')).toBe(true)
   })
 })

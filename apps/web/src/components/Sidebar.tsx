@@ -55,12 +55,19 @@ import { SquareEntry } from './square/SquareEntry.tsx'
  * 其余项目的列表按项目读取（`loadConversationsOf`），只用于显示。不要改回「只有当前项目可以展开」：
  * 两个项目各有任务在执行时，查看另一个项目的会话必须先切换过去，原项目的列表随之收起。
  *
+ * **每个项目默认只列出最近的 `RECENT_LIMIT` 条会话。** 超过时列表末尾有一个按钮，展开为全部或收回；
+ * 状态按项目记录。当前会话与正在执行的会话不在最近几条中时仍然列出：否则选中的会话在左栏中没有对应的行，
+ * 正在执行的会话也无法从左栏看到。
+ *
  * **不要在此处添加没有目标的入口。** 判据：**每个可见入口被点击后都必须产生可观察的状态变化**。
  * 没有 `onClick` 的 `<button>` 比没有入口更糟：点击后没有任何反馈，用户只会反复点击。
  *
  * 按此判据不设「分支 / 站点 / 已安装 / 通知」入口：分支属于右侧面板的变更视图（它回答本次
  * 修改了什么，不是导航目标），已安装归入插件页，站点与通知没有数据源。
  */
+/** 每个项目默认列出的会话数。 */
+const RECENT_LIMIT = 5
+
 export function Sidebar(props: { onClose?: () => void }) {
   /**
    * **切换项目与新建项目都不需要桌面外壳**：服务端同时服务多个项目，
@@ -83,6 +90,11 @@ export function Sidebar(props: { onClose?: () => void }) {
   )
   const setExpanded = (root: string, open: boolean) =>
     setExpandedByRoot((all) => ({ ...all, [root]: open }))
+  /** 各项目是否列出全部会话，键为根目录，没有记录的项目只列出最近的 `RECENT_LIMIT` 条。 */
+  const [allByRoot, setAllByRoot] = sessionSignal<Record<string, boolean>>(
+    'qywork.sidebar.projectsShowAll',
+    {},
+  )
   /**
    * 各项目最近一次取得的会话列表，键为项目 id。当前项目的一份随 `shownList` 记录，切换到其他项目后
    * 原项目仍展开时先显示这一份，再由 `refreshList` 换为服务端的列表；其余项目的列表只来自 `refreshList`。
@@ -256,6 +268,18 @@ export function Sidebar(props: { onClose?: () => void }) {
             const shownCurrent = () => w().rootPath === shownList().root
             const expanded = () => expandedByRoot()[w().rootPath] === true
             const rows = () => (shownCurrent() ? shownList().conversations : (lists()[id] ?? []))
+            const showAll = () => allByRoot()[w().rootPath] === true
+            /** 列出的会话：全部，或最近的几条加上不在其中的当前会话与正在执行的会话。 */
+            const listed = () => {
+              const all = rows()
+              if (showAll() || all.length <= RECENT_LIMIT) return all
+              const active = shownCurrent() ? shownList().active : null
+              const kept = (id: string) => id === active || state.busyConversations.includes(id)
+              return [
+                ...all.slice(0, RECENT_LIMIT),
+                ...all.slice(RECENT_LIMIT).filter((c) => kept(c.id)),
+              ]
+            }
             return (
               <div class="project">
                 <ProjectRow
@@ -291,7 +315,7 @@ export function Sidebar(props: { onClose?: () => void }) {
                 {/* 收起只改变左栏的显示，不取消当前会话，也不停止正在运行的任务。 */}
                 <Show when={expanded()}>
                   <ul class="nav-list">
-                    <For each={rows()}>
+                    <For each={listed()}>
                       {(c) => (
                         <li>
                           <ConversationRow
@@ -315,6 +339,22 @@ export function Sidebar(props: { onClose?: () => void }) {
                         </li>
                       )}
                     </For>
+                    <Show when={rows().length > RECENT_LIMIT}>
+                      <li>
+                        <button
+                          class="conv-fold"
+                          type="button"
+                          aria-expanded={showAll()}
+                          onClick={() =>
+                            setAllByRoot((all) => ({ ...all, [w().rootPath]: !showAll() }))
+                          }
+                        >
+                          {showAll()
+                            ? `只显示最近 ${RECENT_LIMIT} 条`
+                            : `显示全部 ${rows().length} 条`}
+                        </button>
+                      </li>
+                    </Show>
                   </ul>
                 </Show>
               </div>

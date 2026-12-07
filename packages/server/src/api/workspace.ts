@@ -13,6 +13,7 @@ import {
   listConversations,
   listWorkspaces,
   removeWorkspace,
+  setWorkspaceName,
   setWorkspacePinned,
   upsertWorkspace,
 } from '@qywork/store'
@@ -221,16 +222,28 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   }
 
   /*
-   * 置顶与取消置顶。
+   * 修改项目行上的字段：置顶状态（`pinned`）或显示名（`name`），一次请求只改其中一项。
    *
    * 使用 PATCH 而不是两个 POST（`/pin` + `/unpin`）：修改的是同一行上的同一个字段，
    * 两条路径写同一个字段即形成两本账。目标状态由 body 给出，而不是翻转当前状态：
    * 并发时翻转会得到错误的方向，且客户端无法安全重试。
+   *
+   * 改名只改显示名，不移动也不重命名目录。空名称返回 422 且不落盘。
    */
   if (one && req.method === 'PATCH') {
     const id = decodeURIComponent(one[1] as string)
-    const body = (await req.json().catch(() => null)) as { pinned?: unknown } | null
-    if (typeof body?.pinned !== 'boolean') return json({ error: '缺少 pinned（布尔）' }, 422)
+    const body = (await req.json().catch(() => null)) as {
+      pinned?: unknown
+      name?: unknown
+    } | null
+    if (typeof body?.name === 'string') {
+      const name = body.name.trim()
+      if (!name) return json({ error: '名称不能为空' }, 422)
+      if (!setWorkspaceName(d.store, id as never, name)) return json({ error: '项目不存在' }, 404)
+      return json({ ok: true })
+    }
+    if (typeof body?.pinned !== 'boolean')
+      return json({ error: '缺少 pinned（布尔）或 name（字符串）' }, 422)
     if (!setWorkspacePinned(d.store, id as never, body.pinned)) {
       return json({ error: '项目不存在，或已处于该状态' }, 404)
     }

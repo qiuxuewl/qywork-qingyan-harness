@@ -601,6 +601,16 @@ export function pinKnownWorkspace(id: string, pinned: boolean): Promise<{ ok: bo
 }
 
 /**
+ * 修改项目的显示名。只改名称，不移动也不重命名本机目录。
+ */
+export function renameKnownWorkspace(id: string, name: string): Promise<{ ok: boolean }> {
+  return client.api<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
+}
+
+/**
  * 归档该项目当前的全部会话：从会话列表中移除，数据保持不变，
  * 此后新建的会话照常显示。
  *

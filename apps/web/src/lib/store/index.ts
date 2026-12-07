@@ -201,6 +201,7 @@ export {
   type RedactedProvider,
   reloadModelCatalog,
   removeKnownWorkspace,
+  renameKnownWorkspace,
   revealFile,
   revealWorkspace,
   runScheduleNow,

@@ -6,22 +6,30 @@ import {
   type KnownWorkspace,
   pinKnownWorkspace,
   removeKnownWorkspace,
+  renameKnownWorkspace,
   revealWorkspace,
 } from '../lib/store/index.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
+import { RenameInput } from './ConversationRow.tsx'
 import {
   IconArchive,
   IconFolder,
   IconFolderOpen,
   IconMore,
   IconNewChat,
+  IconPencil,
   IconPin,
   IconX,
 } from './Icons.tsx'
 
 /**
  * 项目行：文件夹图标 + 名称 + 「新建对话」 + `⋯` 菜单。点击名称展开或收起该项目的会话，不切换项目。
+ *
+ * 项目行与会话行的区分：名称使用主文字色与较重的字重；展开的项目显示打开的文件夹图标；
+ * 当前项目的左沿有一条强调色的竖线（类 `current`）。置顶的项目图标是图钉，不随展开变化。
+ *
+ * 「重命名」只改显示名，在行内就地编辑（与会话行相同的输入框），不移动本机目录。
  *
  * **菜单卡片由 `AnchoredMenu` 定位，菜单项与开合状态写在本组件中。** 与 `ConversationRow` 的菜单项完全不同，
  * 不共用菜单项。
@@ -46,6 +54,7 @@ export function ProjectRow(props: {
   onError?: (message: string) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
+  const [renaming, setRenaming] = createSignal(false)
   /** 等待确认的操作。null 表示没有。同一时刻最多一个。 */
   const [armed, setArmed] = createSignal<'remove' | 'archive' | null>(null)
 
@@ -130,27 +139,52 @@ export function ProjectRow(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: 右键是指针设备上的第二个入口，键盘经可聚焦的 `⋯` 按钮打开同一菜单
     <div
       class="project-head"
-      // 右键打开与 `⋯` 相同的菜单，卡片仍固定在 `⋯` 按钮上。
+      classList={{ current: Boolean(props.current) }}
+      // 右键打开与 `⋯` 相同的菜单，卡片仍固定在 `⋯` 按钮上。重命名期间不处理：输入框需要系统菜单中的粘贴。
       onContextMenu={(e) => {
+        if (renaming()) return
         e.preventDefault()
         setArmed(null)
         setMenuOpen(true)
       }}
     >
-      <button
-        class="project-open"
-        type="button"
-        onClick={() => props.onOpen?.()}
-        aria-expanded={Boolean(props.expanded)}
-        aria-label={`${props.workspace.name}，${props.expanded ? '收起会话' : '展开会话'}`}
+      <Show
+        when={renaming()}
+        fallback={
+          <button
+            class="project-open"
+            type="button"
+            onClick={() => props.onOpen?.()}
+            aria-expanded={Boolean(props.expanded)}
+            aria-label={`${props.workspace.name}，${props.expanded ? '收起会话' : '展开会话'}`}
+          >
+            <Show
+              when={pinned()}
+              fallback={
+                <Show when={props.expanded} fallback={<IconFolder size={15} />}>
+                  <IconFolderOpen size={15} />
+                </Show>
+              }
+            >
+              {/* 置顶的项目替换图标，而不是在名称后添加「已置顶」标签：
+                  标签会挤占本已不足的名称宽度。 */}
+              <IconPin size={15} class="pinned-mark" />
+            </Show>
+            <span class="project-name truncate">{props.workspace.name}</span>
+          </button>
+        }
       >
-        <Show when={pinned()} fallback={<IconFolder size={15} />}>
-          {/* 置顶的项目替换图标，而不是在名称后添加「已置顶」标签：
-              标签会挤占本已不足的名称宽度。 */}
-          <IconPin size={15} class="pinned-mark" />
-        </Show>
-        <span class="project-name truncate">{props.workspace.name}</span>
-      </button>
+        <RenameInput
+          class="project-rename"
+          value={props.workspace.name}
+          onCancel={() => setRenaming(false)}
+          onSubmit={(name) => {
+            setRenaming(false)
+            if (name === props.workspace.name) return
+            void run(() => renameKnownWorkspace(props.workspace.id, name))
+          }}
+        />
+      </Show>
 
       {/* 始终显示，不在悬停时才显示：手机端没有 hover，悬停才显示的按钮在手机端无法使用。
           每个项目都有：点击项目行只展开或收起，没有会话的项目只能经由它进入。 */}
@@ -186,6 +220,18 @@ export function ProjectRow(props: {
 
         <Show when={menuOpen()}>
           <AnchoredMenu class="anchored-menu project-menu" anchor={moreEl}>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false)
+                setRenaming(true)
+              }}
+            >
+              <IconPencil size={14} />
+              重命名
+            </button>
+
             <button
               type="button"
               role="menuitem"
@@ -225,7 +271,11 @@ export function ProjectRow(props: {
       {/* 确认使用弹窗，不在列表中就地展开：232px 宽的侧栏无法容纳一句带边界声明的文字。 */}
       <ConfirmDialog
         open={armed() !== null}
-        title={armed() === 'remove' ? `移除 ${props.workspace.name}？` : '归档现有会话？'}
+        title={
+          armed() === 'remove'
+            ? `移除「${props.workspace.name}」？`
+            : `归档「${props.workspace.name}」的现有会话？`
+        }
         message={
           armed() === 'remove'
             ? '仅从列表中移除，不改动本机文件。'

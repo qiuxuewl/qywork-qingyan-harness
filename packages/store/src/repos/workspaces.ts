@@ -97,6 +97,20 @@ export function setWorkspacePinned(store: Store, id: WorkspaceId, pinned: boolea
 }
 
 /**
+ * 修改项目的显示名。只改名称，不改根目录：目录由用户在文件系统中管理，账本只记录它的位置。
+ *
+ * id 不存在时返回 false，由调用方返回 404。名称的非空校验由调用方完成。
+ * 切换项目经由 `upsertWorkspace`，它沿用账本中已有的名称（见 `getWorkspaceByPath`），改名后不会被重置。
+ */
+export function setWorkspaceName(store: Store, id: WorkspaceId, name: string): boolean {
+  return (
+    store.db
+      .query('UPDATE workspaces SET name = ? WHERE id = ? AND removed_at IS NULL')
+      .run(name, id).changes > 0
+  )
+}
+
+/**
  * 按路径查找工作区行。不过滤 `removed_at`：已移除的项目也必须能查询到。
  *
  * 用途：`upsertWorkspace` 会覆盖名称，而切换项目使用同一个
