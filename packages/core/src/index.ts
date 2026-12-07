@@ -170,6 +170,16 @@ export {
   idleCompactionMinTokensProblems,
   isIdleCompactionMinTokens,
 } from './domain/compaction/idle-compaction.ts'
+// 按执行轮数自动压缩的轮数：设置页的滑块范围、配置校验与运行侧的解析共用
+export {
+  isTurnCompactionEvery,
+  TURN_COMPACTION_EVERY_DEFAULT,
+  TURN_COMPACTION_EVERY_MAX,
+  TURN_COMPACTION_EVERY_MIN,
+  TURN_COMPACTION_EVERY_STEP,
+  turnCompactionEveryOf,
+  turnCompactionEveryProblems,
+} from './domain/compaction/turn-compaction.ts'
 // id 与构造器：账本、事件、协议三处都按它们对齐类型
 export {
   type ConversationId,

@@ -2100,3 +2100,112 @@ describe('摘要请求按普通请求记账', () => {
     store.close()
   })
 })
+
+/**
+ * 按执行轮数的触发。占用以锚点设在最低触发线（150,000）之上、比例触发线之下：1M 窗口 × 0.8 → 触发线 800,000。
+ *
+ * 原始失败形状：压缩只按占用比例触发，长时间执行的会话在占用到线之前一直不压缩。
+ */
+describe('按执行轮数的触发', () => {
+  async function runAt(
+    adapter: LlmAdapter,
+    outcome: CompactionOutcome,
+    at: { tokens: number; every?: number; since?: number },
+    registry = new ToolRegistry(),
+  ) {
+    const comp = fakeCompaction(outcome)
+    const recorded: RecordedCompaction[] = []
+    const loop = new AgentLoop({
+      adapter,
+      registry,
+      systemPrompt: 'sys',
+      persist: noopPersistence(recorded),
+      makeToolContext: makeCtx,
+      sleep: async () => {},
+      compaction: comp.port,
+    })
+    const events: AgentEvent[] = []
+    for await (const ev of loop.run({
+      compactPercent: 80,
+      runId: 'rn_turns' as never,
+      history: [],
+      anchor: {
+        tokens: at.tokens,
+        throughMessageId: null,
+        model: 'claude-opus-5',
+        headTokens: 0,
+        prompt: 0,
+        measured: 0,
+        envelopeFingerprint: null,
+      },
+      ...(at.every !== undefined ? { compactEveryTurns: at.every } : {}),
+      ...(at.since !== undefined ? { turnsSinceCompaction: at.since } : {}),
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    return { comp, recorded, events }
+  }
+  const triggers = (recorded: RecordedCompaction[], phase: string) =>
+    recorded.filter((r) => r.phase === phase).map((r) => r.trigger)
+
+  test('轮数已满且占用超过最低触发线：发送前压缩一次，触发原因记为 turns', async () => {
+    const { comp, recorded, events } = await runAt(okAdapter(), okOutcome, {
+      tokens: 200_000,
+      every: 20,
+      since: 20,
+    })
+    expect(comp.state.runs).toBe(1)
+    expect(comp.state.seen[0]!.trigger).toBe('turns')
+    expect(comp.state.seen[0]!.occupancy).toBe(200_000)
+    expect(triggers(recorded, 'done')).toEqual(['turns'])
+    expect(events.some((e) => e.type === 'compaction' && e.phase === 'done')).toBe(true)
+    expect(events.find((e) => e.type === 'run.finished')?.type).toBe('run.finished')
+  })
+
+  test('轮数未满、占用不超过最低触发线、未开启：都不压缩，也不写压缩记录', async () => {
+    for (const at of [
+      { tokens: 200_000, every: 20, since: 19 },
+      { tokens: 150_000, every: 20, since: 500 },
+      { tokens: 200_000, since: 500 },
+    ]) {
+      const { comp, recorded } = await runAt(okAdapter(), okOutcome, at)
+      expect(comp.state.runs).toBe(0)
+      expect(recorded).toEqual([])
+    }
+  })
+
+  test('轮内累计：本轮完成的请求计入轮数，满数后在下一次请求之前压缩', async () => {
+    // 本轮开始时差一轮；第一次请求完成后满 20 轮。
+    const { comp, recorded } = await runAt(
+      twoTurnAdapter(),
+      okOutcome,
+      { tokens: 200_000, every: 20, since: 19 },
+      noopRegistry(),
+    )
+    expect(comp.state.runs).toBe(1)
+    expect(triggers(recorded, 'done')).toEqual(['turns'])
+  })
+
+  test('一次尝试之后重新计数：没有可压缩的内容时不在每次请求之前重试', async () => {
+    const { comp, recorded } = await runAt(
+      twoTurnAdapter(),
+      { status: 'skipped', reasonCode: 'nothing_to_fold' },
+      { tokens: 200_000, every: 20, since: 20 },
+      noopRegistry(),
+    )
+    // 按比例触发在同样的两次请求中尝试两次（见「无法压缩但新增了单元」）；按轮数只尝试一次。
+    expect(comp.state.runs).toBe(1)
+    expect(triggers(recorded, 'skipped')).toEqual(['turns'])
+  })
+
+  test('占用越过比例触发线时按比例触发，原因仍记为 automatic', async () => {
+    const { comp, recorded } = await runAt(okAdapter(), okOutcome, {
+      tokens: 900_000,
+      every: 20,
+      since: 20,
+    })
+    expect(comp.state.seen[0]!.trigger).toBe('automatic')
+    expect(triggers(recorded, 'done')).toEqual(['automatic'])
+  })
+})

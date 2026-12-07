@@ -28,6 +28,7 @@ import {
   REASONING_ECHOES,
   THINKING_MODES,
   TOOL_SCHEMA_MODES,
+  TURN_COMPACTION_EVERY_DEFAULT,
 } from '@qywork/core'
 import {
   listMediaModels,
@@ -215,6 +216,8 @@ export function sampleConfig(): QyConfig {
     compactPercent: { large: 50, medium: 60, small: 70 },
     idleCompaction: false,
     idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+    turnCompaction: false,
+    turnCompactionEvery: TURN_COMPACTION_EVERY_DEFAULT,
   } satisfies Required<QyConfig>
   return config
 }
@@ -255,6 +258,8 @@ export function meaningOf(cfg: QyConfig) {
     compactPercent: cfg.compactPercent,
     idleCompaction: cfg.idleCompaction,
     idleCompactionMinTokens: cfg.idleCompactionMinTokens,
+    turnCompaction: cfg.turnCompaction,
+    turnCompactionEvery: cfg.turnCompactionEvery,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}
   for (const [provider, p] of Object.entries(cfg.providers)) {

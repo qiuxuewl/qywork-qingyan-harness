@@ -101,6 +101,7 @@ function continueNotice(items: string[]): string {
 export function settleResponse(run: RunState, turn: TurnState): boolean {
   const { adapter, input, persist, transcript } = run
   run.turnIndex++
+  run.turnsSinceCompaction++
 
   const turnUsage = turn.turnUsage
   const prompt = turnUsage

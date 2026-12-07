@@ -254,6 +254,36 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
     await until(() => puts === 4 && !configStore.configBusy())
     expect(stored.idleCompactionMinTokens).toBe(300_000)
     expect(idleReadout()).toBe('300K')
+
+    // 按执行轮数压缩：开关默认关闭，轮数的范围、步长与默认值取自 core。
+    const turnSwitch = ui.host.querySelector<HTMLInputElement>(
+      'input[role="switch"][aria-label="按执行轮数压缩"]',
+    )!
+    expect(turnSwitch.checked).toBe(false)
+    turnSwitch.checked = true
+    turnSwitch.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => puts === 5 && !configStore.configBusy())
+    expect(stored.turnCompaction).toBe(true)
+
+    const turnEvery = ui.host.querySelector<HTMLInputElement>(
+      'input[type="range"][aria-label="压缩间隔轮数"]',
+    )!
+    expect([turnEvery.min, turnEvery.max, turnEvery.step, turnEvery.value]).toEqual([
+      '20',
+      '500',
+      '10',
+      '100',
+    ])
+    const turnReadout = () =>
+      turnEvery.parentElement?.querySelector('.personal-slider-value')?.textContent
+    expect(turnReadout()).toBe('100 轮')
+    slide(turnEvery, 'input', 60)
+    expect(turnReadout()).toBe('60 轮')
+    expect(puts).toBe(5)
+    slide(turnEvery, 'change', 60)
+    await until(() => puts === 6 && !configStore.configBusy())
+    expect(stored.turnCompactionEvery).toBe(60)
+    expect(stored.turnCompaction).toBe(true)
   } finally {
     ui.close()
     store.client.api = api

@@ -155,6 +155,10 @@ export interface RedactedConfig {
   idleCompaction?: boolean
   /** 闲时自动压缩的触发阈值（token），缺省为 200,000（20 万）。 */
   idleCompactionMinTokens?: number
+  /** 按执行轮数压缩的开关；缺省为关闭。 */
+  turnCompaction?: boolean
+  /** 按执行轮数压缩的轮数；缺省取 `core` 的 `TURN_COMPACTION_EVERY_DEFAULT`。 */
+  turnCompactionEvery?: number
 }
 export interface ConfigPayload {
   path: string

@@ -97,6 +97,9 @@ export async function* compactBeforeTools(
 
 /**
  * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
+ *
+ * 占用未到比例触发线时，另按执行轮数判定（`RunState.turnsDue`）：自上一次压缩尝试以来完成的请求数已满、
+ * 且占用超过最低触发线时同样压缩，触发原因记为 `turns`。两种触发调用同一个端口、写入同一份 manifest。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -112,14 +115,17 @@ async function* compactOverSoftLimit(
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
-  if (occupancy < limit) return 'unchanged'
+  const byTurns = occupancy < limit && run.turnsDue(occupancy)
+  if (occupancy < limit && !byTurns) return 'unchanged'
+  const trigger = byTurns ? 'turns' : 'automatic'
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
     occupancy,
     softLimit: limit,
+    ...(byTurns ? { turns: run.turnsSinceCompaction, everyTurns: run.compactEveryTurns } : {}),
   })
-  const stepSeq = run.nextSeq()
+  const stepSeq = run.openCompaction()
   yield compactionProgress(run, stepSeq, 'preparing')
   // 摘要请求按当前轮次记账，等待期间持续发送进度。
   const trace = host.summaryTrace(run, at.summaryTurn)
@@ -130,7 +136,7 @@ async function* compactOverSoftLimit(
       host.compaction.run({
         signal: input.signal,
         trace,
-        trigger: 'automatic',
+        trigger,
         model: adapter.spec.id,
         latestUnitSeen: at.latestUnitSeen,
         occupancy,
@@ -167,7 +173,7 @@ async function* compactOverSoftLimit(
   if (outcome.status === 'compacted') {
     markCompacted(run.ctx.state)
     persist.recordCompaction(input.runId, stepSeq, {
-      trigger: 'automatic',
+      trigger,
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,
@@ -208,7 +214,7 @@ async function* compactOverSoftLimit(
     // 将其记为压缩失败会报告一个并不存在的故障。
     const phase = outcome.status === 'skipped' ? 'skipped' : 'failed'
     persist.recordCompaction(input.runId, stepSeq, {
-      trigger: 'automatic',
+      trigger,
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,
@@ -292,7 +298,7 @@ export async function* recoverFromOverflow(
   // 压缩前后用**同一口径**估算请求本身。判据不是「压缩返回成功」：
   // 收纳段可能已经落库，却未减少任何 token。
   const sizeBefore = measureRequest(turn.req, adapter.spec, density)
-  const stepSeq = run.nextSeq()
+  const stepSeq = run.openCompaction()
   yield compactionProgress(run, stepSeq, 'preparing')
   /*
    * 被拒的那次已占用 (requestTurn, retry)。摘要请求记入下一个 turn；压缩后重发的
@@ -413,7 +419,7 @@ export async function* recoverFromDroppedInput(
   run.droppedInputRecovered = true
   const sizeBefore = measureRequest(turn.req, adapter.spec, density)
   const occupancy = run.occupancyOf(turn.req)
-  const stepSeq = run.nextSeq()
+  const stepSeq = run.openCompaction()
   yield compactionProgress(run, stepSeq, 'preparing')
   const trace = host.summaryTrace(run, run.requestTurn + 1)
   const outcome = yield* drainUntil(

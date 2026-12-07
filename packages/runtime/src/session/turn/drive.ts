@@ -119,6 +119,9 @@ export async function* driveLoop(
     ...(ask.economicSoftCapTokens !== null
       ? { economicSoftCapTokens: ask.economicSoftCapTokens }
       : {}),
+    ...(ask.compactEveryTurns !== null
+      ? { compactEveryTurns: ask.compactEveryTurns, turnsSinceCompaction: ask.turnsSinceCompaction }
+      : {}),
     ...(effort ? { effort } : {}),
     cacheKey: conversationId,
     ...(userMessageId ? { userMessageId } : {}),

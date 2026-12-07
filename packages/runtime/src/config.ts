@@ -58,6 +58,8 @@ import {
   THINKING_MODES,
   type ThinkingMode,
   TOOL_SCHEMA_MODES,
+  turnCompactionEveryOf,
+  turnCompactionEveryProblems,
 } from '@qywork/core'
 import { CREDENTIAL_NAME_PATTERN, normalizeAdditionalDirectories } from '@qywork/tools'
 
@@ -216,6 +218,15 @@ export interface QyConfig {
    * 闲时压缩的触发阈值（token），须为 100,000 至 800,000 之间 50,000 的倍数的整数，缺省为 200,000（20 万）。
    */
   idleCompactionMinTokens?: number
+  /**
+   * 按执行轮数压缩的开关。默认关闭（缺省或 false）。开启后，会话自上一次压缩以来完成的模型请求数达到
+   * `turnCompactionEvery`、且占用超过最低触发线时压缩。下一轮开始时生效。
+   */
+  turnCompaction?: boolean
+  /**
+   * 按执行轮数压缩的轮数，须为 20 至 500 之间 10 的倍数的整数（`core` 的 `turn-compaction.ts`），缺省为 100。
+   */
+  turnCompactionEvery?: number
 }
 
 /**
@@ -816,6 +827,27 @@ export function compactPercentFor(
 }
 
 /**
+ * 按执行轮数压缩的轮数；开关未开启时为 null。
+ *
+ * 轮数不合法（手工写入配置文件）时抛出错误码为 `invalid_request` 的 `ProviderError`，不改用缺省值；
+ * 开关未开启时同样校验：不合法的值留在配置中，开启开关的那一轮才报错时，报错与刚才的操作联系不起来。
+ */
+export function turnCompactionEveryFor(
+  cfg: QyConfig,
+  provider: ProviderKind = 'openai_chat_completions',
+): number | null {
+  const problems = turnCompactionEveryProblems(cfg.turnCompactionEvery)
+  if (problems.length) {
+    throw new ProviderError({
+      code: 'invalid_request',
+      message: `配置文件 ${configPath()} 中按执行轮数压缩的轮数不合法：${problems.join('；')}`,
+      provider,
+    })
+  }
+  return cfg.turnCompaction === true ? turnCompactionEveryOf(cfg.turnCompactionEvery) : null
+}
+
+/**
  * 闲时自动压缩的触发阈值（token），后台扫描与闲时压缩入口共用。
  *
  * 配置不合法（手工写入配置文件）时抛出错误码为 `invalid_request` 的 `ProviderError`，不改用缺省值。
@@ -1062,6 +1094,9 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
     problems.push('idleCompaction 必须是 true 或 false')
   }
+  if (cfg.turnCompaction !== undefined && typeof cfg.turnCompaction !== 'boolean') {
+    problems.push('turnCompaction 必须是 true 或 false')
+  }
   if (
     cfg.officePython !== undefined &&
     (typeof cfg.officePython !== 'string' || !isAbsolute(cfg.officePython))
@@ -1071,6 +1106,7 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   // 不合法的比例落盘后，每一轮都在启动前以配置错误终止（`compactPercentFor`）。
   problems.push(...compactPercentProblems(cfg.compactPercent))
   problems.push(...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens))
+  problems.push(...turnCompactionEveryProblems(cfg.turnCompactionEvery))
 
   /*
    * 思考档位必须在词表里。

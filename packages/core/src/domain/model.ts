@@ -1094,7 +1094,7 @@ export type StepPayload =
       summarized?: boolean
       reasonCode?: string
       message?: string
-      trigger?: 'manual' | 'automatic' | 'overflow'
+      trigger?: 'manual' | 'automatic' | 'overflow' | 'turns'
       /** 压缩前占用。 */
       occupancy?: number
       estimatedOccupancy?: number

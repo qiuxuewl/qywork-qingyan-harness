@@ -24,6 +24,7 @@ import { baseCtx, fakeAdapter } from '@qywork/agent/fixtures.test-helper'
 import type { WireMessage } from '@qywork/ai'
 import { DEFAULT_DENSITY, estimateMessages, estimateText, textFeatures } from '@qywork/ai'
 import type { MessageId } from '@qywork/core'
+import { COMPACT_TRIGGER_FLOOR } from '@qywork/core'
 import {
   appendMessage,
   appendStep,
@@ -1173,6 +1174,46 @@ describe('仅收纳段即足够时不调用模型', () => {
         .project(before)
         .some((m) => m.role === 'tool' && String(m.content).includes('y'.repeat(1000))),
     ).toBe(true)
+    store.close()
+  })
+
+  /**
+   * 按执行轮数的触发发生在比例触发线之下。原始失败形状：端口对自动触发在占用低于比例线时一律跳过，
+   * 按轮数发起的压缩永远得到「无可压缩内容」。
+   */
+  test('按执行轮数触发：占用超过最低触发线时在比例线之下压缩，不超过时跳过', async () => {
+    const { store, ws, conv, ids } = fresh(4)
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: crypto.randomUUID(),
+      userMessageId: ids[0]!,
+      messageIdUpperBound: ids[0]!,
+      contextSnapshot: [],
+    })
+    addToolWaves(store, run.id, 60, 18_000)
+    const p = port(store, conv.id, async () => '不该被调用')
+    const before = await history(store, conv.id)
+    const total = estimateMessages(before, DEFAULT_DENSITY)
+    // 占用在最低触发线之上；窗口取 1M，比例线（80 万）远高于占用。
+    expect(total).toBeGreaterThan(COMPACT_TRIGGER_FLOOR)
+    expect(total).toBeLessThan(800_000)
+    const input = { ...(await pressure(store, conv.id)), contextWindow: 1_000_000 }
+
+    expect(await p.run({ ...input, trigger: 'automatic' })).toEqual({
+      status: 'skipped',
+      reasonCode: 'nothing_to_fold',
+    })
+    expect(await p.run({ ...input, trigger: 'turns', occupancy: COMPACT_TRIGGER_FLOOR })).toEqual({
+      status: 'skipped',
+      reasonCode: 'nothing_to_fold',
+    })
+
+    const r = await p.run({ ...input, trigger: 'turns' })
+    expect(r.status).toBe('compacted')
+    expect(estimateMessages(p.project(before), DEFAULT_DENSITY)).toBeLessThan(total)
     store.close()
   })
 

@@ -597,7 +597,7 @@ export interface RequestItem {
 export interface MonitorCompaction {
   createdAt: number
   /** 早于该字段的旧记录为 null。 */
-  trigger: 'manual' | 'automatic' | 'overflow' | null
+  trigger: 'manual' | 'automatic' | 'overflow' | 'turns' | null
   /** 摘要线随之前移。 */
   summarized: boolean
   /** 压缩前占用；旧记录为 null。 */

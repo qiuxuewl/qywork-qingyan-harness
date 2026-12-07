@@ -25,7 +25,7 @@ import type {
   StepId,
   StopReason,
 } from '@qywork/core'
-import { envelopeHeadTokens } from '@qywork/core'
+import { COMPACT_TRIGGER_FLOOR, envelopeHeadTokens } from '@qywork/core'
 import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '../progress.ts'
@@ -80,6 +80,13 @@ export class RunState {
   density: TokenDensity
   /** 本轮的触发线参数：窗口与 `RunInput.compactPercent`。触发判定、投递额度与上下文事件都取这一份。 */
   readonly threshold: CompactThreshold
+  /** 按执行轮数压缩的轮数（`RunInput.compactEveryTurns`）；null 表示不按轮数压缩。 */
+  readonly compactEveryTurns: number | null
+  /**
+   * 该会话自上一次压缩尝试以来已完成的请求数。初值来自账本（`RunInput.turnsSinceCompaction`），
+   * 每结算一次响应加一（`settleResponse`），每开始一次压缩尝试归零（`openCompaction`）。
+   */
+  turnsSinceCompaction: number
   readonly usage: RunUsage
   readonly fileChanges: FileChange[] = []
   /** transcript = 本 run 内新产生的对话，与传入的 history 拼接后发给模型。 */
@@ -193,6 +200,8 @@ export class RunState {
         : {}),
     }
     this.contextEstimate = input.contextEstimate
+    this.compactEveryTurns = input.compactEveryTurns ?? null
+    this.turnsSinceCompaction = input.turnsSinceCompaction ?? 0
     this.lastWirePrefix = input.previousWirePrefix ?? null
     this.imagesRejected = input.imagesRejected === true
     this.usage = {
@@ -275,6 +284,31 @@ export class RunState {
   nextSeq(): number {
     this.lastSeq = this.persist.nextSeq(this.input.runId)
     return this.lastSeq
+  }
+
+  /**
+   * 按执行轮数是否应当压缩：已开启、自上一次压缩尝试以来完成的请求数已满，且占用超过最低触发线。
+   *
+   * 占用不超过最低触发线时返回 false，计数不清零：压缩后的目标量低于该线，此时没有可回收的内容；
+   * 占用越过该线后的第一次判定即返回 true。
+   */
+  turnsDue(occupancy: number): boolean {
+    return (
+      this.compactEveryTurns !== null &&
+      this.turnsSinceCompaction >= this.compactEveryTurns &&
+      occupancy > COMPACT_TRIGGER_FLOOR
+    )
+  }
+
+  /**
+   * 为一次压缩尝试取得记录序号，并重新开始按执行轮数的计数。
+   *
+   * 尝试的结果为未压缩（没有可压缩的内容、摘要失败）时计数同样重新开始：不清零时轮数始终已满，
+   * 此后每次请求之前都重新尝试一次。
+   */
+  openCompaction(): number {
+    this.turnsSinceCompaction = 0
+    return this.nextSeq()
   }
 
   /**

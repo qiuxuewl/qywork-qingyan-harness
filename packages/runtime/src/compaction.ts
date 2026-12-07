@@ -49,6 +49,7 @@ import type {
   TodoItem,
 } from '@qywork/core'
 import {
+  COMPACT_TRIGGER_FLOOR,
   categoryOfHead,
   IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   type ImageSize,
@@ -352,6 +353,8 @@ export class RuntimeCompaction implements CompactionPort {
     const idleMinTokens = input.idleMinTokens ?? IDLE_COMPACTION_MIN_TOKENS_DEFAULT
     if (
       (input.trigger === 'automatic' && input.occupancy < limit) ||
+      // 按执行轮数的触发发生在比例触发线之下：压后的目标量低于最低触发线，占用不超过该线时没有可回收的内容。
+      (input.trigger === 'turns' && input.occupancy <= COMPACT_TRIGGER_FLOOR) ||
       (input.trigger === 'idle' && input.occupancy <= idleMinTokens)
     ) {
       return { status: 'skipped', reasonCode: 'nothing_to_fold' }

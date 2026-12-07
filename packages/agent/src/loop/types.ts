@@ -114,8 +114,9 @@ export interface CompactionRunInput {
   /**
    * 自动触发允许只收纳、不摘要；手动触发表示用户明确要求生成压缩投影。
    * 两者使用同一个端口与同一份 manifest，只在边界选择与是否必须尝试摘要上不同。
+   * `turns` 是按执行轮数的触发：占用未到比例触发线，边界选择与自动触发相同。
    */
-  trigger: 'automatic' | 'idle' | 'recovery' | 'manual'
+  trigger: 'automatic' | 'turns' | 'idle' | 'recovery' | 'manual'
   /** 当前主模型 id；与压缩后的面板快照绑定，更换模型后不得继续沿用。 */
   model: string
   /**
@@ -295,7 +296,7 @@ export interface LoopPersistence {
       summarized?: boolean
       reasonCode?: string
       message?: string
-      trigger?: 'manual' | 'automatic' | 'overflow'
+      trigger?: 'manual' | 'automatic' | 'overflow' | 'turns'
       occupancy?: number
       estimatedOccupancy?: number
       contextWindow?: number
@@ -405,6 +406,16 @@ export interface RunInput {
   compactPercent: number
   /** 模型存在阶梯价且用户未显式配置该档比例时传入，不覆盖用户显式比例。 */
   economicSoftCapTokens?: number | null
+  /**
+   * 按执行轮数压缩的轮数（配置中开启 `turnCompaction` 时的 `turnCompactionEvery`，范围见 `core` 的
+   * `turn-compaction.ts`）。缺省或 null 表示不按轮数压缩。
+   */
+  compactEveryTurns?: number | null
+  /**
+   * 本轮开始时，该会话自上一次压缩尝试以来已完成的请求数，由调用方从账本读取；缺省为 0。
+   * 轮内每完成一次请求加一，每开始一次压缩尝试归零（`RunState.turnsSinceCompaction`）。
+   */
+  turnsSinceCompaction?: number
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
   /**
