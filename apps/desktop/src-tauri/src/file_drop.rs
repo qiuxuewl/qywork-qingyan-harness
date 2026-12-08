@@ -12,7 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller4;
 use windows::core::Interface;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
@@ -20,7 +20,8 @@ use windows::Win32::UI::Shell::{
     HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
+    ChangeWindowMessageFilterEx, GetCursorPos, GetWindowInfo, MSGFLT_ALLOW, WINDOWINFO, WM_COPYDATA,
+    WM_DROPFILES,
 };
 
 /// 界面监听的事件名称，与 `apps/web/src/lib/store/shell.ts` 的 `FILE_DROP_EVENT` 一致。
@@ -106,7 +107,55 @@ pub fn attach(window: &WebviewWindow) {
     }
 }
 
+/// 落点的来源，写入日志。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointSource {
+    /// 消息给出的客户区坐标。
+    Client,
+    /// 消息给出的屏幕坐标，已换算。
+    Screen,
+    /// 消息给出的落点不在客户区内，改用处理消息时的指针位置。
+    Cursor,
+}
+
+/// 把 `WM_DROPFILES` 给出的落点换算为主窗口客户区的物理像素。
+///
+/// `in_client` 为假时 `reported` 是屏幕坐标（`DROPFILES.fNC`）：把它当作客户区坐标使用时，落点偏出一个窗口位置，
+/// 界面没有命中的接收方，文件落下后没有任何反应。
+/// 换算后仍不在客户区内时改用指针位置：消息在松开后随即处理，指针仍在落点附近。
+/// `client` 是客户区在屏幕上的矩形，`cursor` 是屏幕坐标。
+fn client_point(
+    reported: POINT,
+    in_client: bool,
+    client: RECT,
+    cursor: Option<POINT>,
+) -> (POINT, PointSource) {
+    let to_client = |p: POINT| POINT {
+        x: p.x - client.left,
+        y: p.y - client.top,
+    };
+    let inside = |p: POINT| {
+        (0..client.right - client.left).contains(&p.x)
+            && (0..client.bottom - client.top).contains(&p.y)
+    };
+    let (point, source) = if in_client {
+        (reported, PointSource::Client)
+    } else {
+        (to_client(reported), PointSource::Screen)
+    };
+    if inside(point) {
+        return (point, source);
+    }
+    match cursor.map(to_client) {
+        Some(at) if inside(at) => (at, PointSource::Cursor),
+        _ => (point, source),
+    }
+}
+
 /// 主窗口的子类过程：只处理 `WM_DROPFILES`，其余消息原样交给下一层。
+///
+/// 三条拖放消息到达时各写一行日志：这条路径只在管理员模式下启用，日常开发与自动测试都不经过它，
+/// 文件落下后没有反应时须能从日志判断消息是否到达、落点换算到何处。日志不含路径。
 unsafe extern "system" fn drop_proc(
     hwnd: HWND,
     message: u32,
@@ -115,6 +164,9 @@ unsafe extern "system" fn drop_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_COPYGLOBALDATA || message == WM_COPYDATA {
+        log::info!("文件拖放：收到数据消息 {message:#06x}");
+    }
     if message != WM_DROPFILES {
         return DefSubclassProc(hwnd, message, wparam, lparam);
     }
@@ -127,9 +179,29 @@ unsafe extern "system" fn drop_proc(
         let written = DragQueryFileW(drop, index, Some(&mut buffer)) as usize;
         paths.push(String::from_utf16_lossy(&buffer[..written]));
     }
-    let mut point = POINT::default();
-    let _ = DragQueryPoint(drop, &mut point);
+    let mut reported = POINT::default();
+    let in_client = DragQueryPoint(drop, &mut reported).as_bool();
     DragFinish(drop);
+    let mut info = WINDOWINFO {
+        cbSize: std::mem::size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
+    };
+    let client = if GetWindowInfo(hwnd, &mut info).is_ok() {
+        info.rcClient
+    } else {
+        RECT::default()
+    };
+    let mut cursor = POINT::default();
+    let cursor = GetCursorPos(&mut cursor).is_ok().then_some(cursor);
+    let (point, source) = client_point(reported, in_client, client, cursor);
+    log::info!(
+        "文件拖放：{} 个，落点 {},{}（{source:?}），客户区 {}×{}",
+        paths.len(),
+        point.x,
+        point.y,
+        client.right - client.left,
+        client.bottom - client.top,
+    );
     if let Some(app) = APP.get() {
         let payload = Dropped {
             paths,
@@ -143,4 +215,49 @@ unsafe extern "system" fn drop_proc(
         }
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLIENT: RECT = RECT {
+        left: -2400,
+        top: 200,
+        right: -300,
+        bottom: 1400,
+    };
+
+    fn at(x: i32, y: i32) -> POINT {
+        POINT { x, y }
+    }
+
+    /// 落点被报告为非客户区时坐标是屏幕坐标：主窗口在副屏（屏幕坐标为负）时，按客户区坐标使用即落在界面之外。
+    #[test]
+    fn 落点统一换算为客户区坐标() {
+        // 客户区坐标原样使用。
+        assert_eq!(
+            client_point(at(900, 1100), true, CLIENT, None),
+            (at(900, 1100), PointSource::Client)
+        );
+        // 屏幕坐标减去客户区原点。
+        assert_eq!(
+            client_point(at(-1500, 1300), false, CLIENT, None),
+            (at(900, 1100), PointSource::Screen)
+        );
+        // 给出的落点不在客户区内时改用指针位置。
+        assert_eq!(
+            client_point(at(0, 0), false, CLIENT, Some(at(-1500, 1300))),
+            (at(900, 1100), PointSource::Cursor)
+        );
+        assert_eq!(
+            client_point(at(-50, 5000), true, CLIENT, Some(at(-1500, 1300))),
+            (at(900, 1100), PointSource::Cursor)
+        );
+        // 指针也不在客户区内时保留消息给出的落点。
+        assert_eq!(
+            client_point(at(-50, 5000), true, CLIENT, Some(at(10, 10))),
+            (at(-50, 5000), PointSource::Client)
+        );
+    }
 }

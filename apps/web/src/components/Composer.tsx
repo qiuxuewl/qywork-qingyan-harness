@@ -339,6 +339,7 @@ export function Composer(props: { empty: boolean }) {
         })
       },
       file: (path) => takePaths([absPath(path)]),
+      fallback: true,
     })
     onCleanup(unregister)
   })

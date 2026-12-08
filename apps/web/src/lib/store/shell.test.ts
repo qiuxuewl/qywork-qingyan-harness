@@ -131,6 +131,35 @@ describe('外壳拖放分发', () => {
     left()
   })
 
+  /** 来由：外壳以管理员身份运行时从资源管理器拖入文件，输入区没有任何反应，失败的环节未确认。落点不可靠时文件仍须进入输入区。 */
+  test('管理员模式的落下事件按落点分发；落点没有命中任何接收方时交给标记为兜底的接收方', async () => {
+    const { registerDropSink } = await import('./shell.ts')
+    const got: string[] = []
+    const composer = registerDropSink({
+      hit: (p) => p.y >= 500,
+      over: () => {},
+      paths: (paths) => got.push(`composer:${paths.join(',')}`),
+      file: () => {},
+      fallback: true,
+    })
+    const canvas = registerDropSink({
+      hit: (p) => p.y < 100,
+      over: () => {},
+      paths: (paths, pos) => got.push(`canvas:${paths.join(',')}@${pos.y}`),
+      file: () => {},
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    fire('qywork://file-drop', { paths: ['C:/a.txt'], position: { x: 10, y: 600 } })
+    fire('qywork://file-drop', { paths: ['C:/b.txt'], position: { x: 10, y: 50 } })
+    // 落在两个接收方之外：管理员模式的事件交给输入区，Tauri 的拖放事件不接收。
+    fire('qywork://file-drop', { paths: ['C:/c.txt'], position: { x: 10, y: 300 } })
+    fire('tauri://drag-drop', { paths: ['C:/d.txt'], position: { x: 10, y: 300 } })
+    expect(got).toEqual(['composer:C:/a.txt', 'canvas:C:/b.txt@50', 'composer:C:/c.txt'])
+    composer()
+    canvas()
+  })
+
   test('从文件树拖出的文件交给落点所在区域的接收方，悬停状态与外壳拖放相同；落点处没有接收方时返回 false', async () => {
     const { dropFile, hoverDropSinks, registerDropSink } = await import('./shell.ts')
     const got: string[] = []

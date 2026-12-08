@@ -99,6 +99,12 @@ export interface DropSink {
   paths(paths: string[], pos: { x: number; y: number }): void
   /** 从文件树拖入的文件，工作区相对路径。 */
   file(path: string, pos: { x: number; y: number }): void
+  /**
+   * 为真时接收 `FILE_DROP_EVENT` 中落点没有命中任何接收方的文件（输入区）。
+   * 这组事件只有落下的一次，拖动经过时界面无法标出接收方，用户无法得知文件将落在何处；落在接收方之外时不丢弃。
+   * Tauri 的拖放事件不使用它：拖动经过时接收方已高亮，落在高亮之外即不接收。
+   */
+  fallback?: boolean
 }
 
 const dropSinks = new Set<DropSink>()
@@ -154,13 +160,16 @@ function wireShellDrop(): void {
   void tauriListen<DropPayload>('tauri://drag-leave', () => {
     hoverDropSinks(null)
   })
-  const dropped = (pl: DropPayload) => {
+  const dropped = (pl: DropPayload, lenient: boolean) => {
     hoverDropSinks(null)
     const pos = dropClientPosition(pl.position)
     if (!pos) return
-    const target = [...dropSinks].find((sink) => sink.hit(pos))
+    const sinks = [...dropSinks]
+    const target =
+      sinks.find((sink) => sink.hit(pos)) ??
+      (lenient ? sinks.find((sink) => sink.fallback) : undefined)
     target?.paths(pl.paths ?? [], pos)
   }
-  void tauriListen<DropPayload>('tauri://drag-drop', dropped)
-  void tauriListen<DropPayload>(FILE_DROP_EVENT, dropped)
+  void tauriListen<DropPayload>('tauri://drag-drop', (pl) => dropped(pl, false))
+  void tauriListen<DropPayload>(FILE_DROP_EVENT, (pl) => dropped(pl, true))
 }
