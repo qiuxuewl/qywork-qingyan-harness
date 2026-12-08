@@ -58,7 +58,6 @@ import {
   THINKING_MODES,
   type ThinkingMode,
   TOOL_SCHEMA_MODES,
-  turnCompactionEveryOf,
   turnCompactionEveryProblems,
 } from '@qywork/core'
 import { CREDENTIAL_NAME_PATTERN, normalizeAdditionalDirectories } from '@qywork/tools'
@@ -219,15 +218,6 @@ export interface QyConfig {
    */
   idleCompactionMinTokens?: number
   /**
-   * 按执行轮数压缩的开关。默认关闭（缺省或 false）。开启后，会话自上一次压缩以来完成的模型请求数达到
-   * `turnCompactionEvery`、且占用超过最低触发线时压缩。下一轮开始时生效。
-   */
-  turnCompaction?: boolean
-  /**
-   * 按执行轮数压缩的轮数，须为 20 至 500 之间 10 的倍数的整数（`core` 的 `turn-compaction.ts`），缺省为 100。
-   */
-  turnCompactionEvery?: number
-  /**
    * 数据的每日备份。默认开启（缺省或 true）：主账本与正文库每天在没有任务运行时备份一次到全局数据目录的
    * `backups/`，保留最近两份（`server` 的 `data-backup.ts`）。false 时不备份，已有的备份不删除。
    */
@@ -254,6 +244,12 @@ export interface StoredProvider {
   apiKey?: string
   baseUrl?: string
   headers?: Record<string, string>
+  /**
+   * 按执行轮数压缩的轮数：经本接口发送的会话，自上一次压缩以来完成的模型请求数达到该值、且占用超过最低触发线时压缩。
+   * 须为 20 至 500 之间 10 的倍数的整数（`core` 的 `turn-compaction.ts`）；缺省表示本接口不按轮数压缩。下一轮开始时生效。
+   * 按接口设置而不设全局开关：各接口的缓存命中与计费方式不同，需要提前压缩的只是其中一部分。
+   */
+  turnCompactionEvery?: number
   /** 键是模型 id。 */
   models: Record<string, StoredModel>
   /**
@@ -832,24 +828,25 @@ export function compactPercentFor(
 }
 
 /**
- * 按执行轮数压缩的轮数；开关未开启时为 null。
+ * 接口 `name` 的按执行轮数压缩的轮数；该接口没有设置或不存在时为 null，表示不按轮数压缩。
  *
- * 轮数不合法（手工写入配置文件）时抛出错误码为 `invalid_request` 的 `ProviderError`，不改用缺省值；
- * 开关未开启时同样校验：不合法的值留在配置中，开启开关的那一轮才报错时，报错与刚才的操作联系不起来。
+ * 轮数不合法（手工写入配置文件）时抛出错误码为 `invalid_request` 的 `ProviderError`，不改用缺省值，也不按未设置处理。
  */
 export function turnCompactionEveryFor(
   cfg: QyConfig,
+  name: string,
   provider: ProviderKind = 'openai_chat_completions',
 ): number | null {
-  const problems = turnCompactionEveryProblems(cfg.turnCompactionEvery)
+  const value: unknown = cfg.providers[name]?.turnCompactionEvery
+  const problems = turnCompactionEveryProblems(value)
   if (problems.length) {
     throw new ProviderError({
       code: 'invalid_request',
-      message: `配置文件 ${configPath()} 中按执行轮数压缩的轮数不合法：${problems.join('；')}`,
+      message: `配置文件 ${configPath()} 中接口 ${name} 的按执行轮数压缩的轮数不合法：${problems.join('；')}`,
       provider,
     })
   }
-  return cfg.turnCompaction === true ? turnCompactionEveryOf(cfg.turnCompactionEvery) : null
+  return typeof value === 'number' ? value : null
 }
 
 /**
@@ -1099,9 +1096,6 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
     problems.push('idleCompaction 必须是 true 或 false')
   }
-  if (cfg.turnCompaction !== undefined && typeof cfg.turnCompaction !== 'boolean') {
-    problems.push('turnCompaction 必须是 true 或 false')
-  }
   if (cfg.dataBackup !== undefined && typeof cfg.dataBackup !== 'boolean') {
     problems.push('dataBackup 必须是 true 或 false')
   }
@@ -1114,7 +1108,6 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   // 不合法的比例落盘后，每一轮都在启动前以配置错误终止（`compactPercentFor`）。
   problems.push(...compactPercentProblems(cfg.compactPercent))
   problems.push(...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens))
-  problems.push(...turnCompactionEveryProblems(cfg.turnCompactionEvery))
 
   /*
    * 思考档位必须在词表里。
@@ -1149,6 +1142,9 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       if (!valid) {
         problems.push(`接口 ${name} 的 headers 必须是「名称 → 字符串」的对象，名称不能为空`)
       }
+    }
+    for (const problem of turnCompactionEveryProblems(p.turnCompactionEvery)) {
+      problems.push(`接口 ${name} 的 ${problem}`)
     }
     for (const [id, m] of Object.entries(p.models)) {
       if (m.kind !== undefined && !PROVIDER_KINDS.includes(m.kind)) {

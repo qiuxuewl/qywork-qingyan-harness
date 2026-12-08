@@ -8,6 +8,9 @@ import {
   PROVIDER_KINDS,
   type ProviderKind,
   type ToolCallCheck,
+  TURN_COMPACTION_EVERY_MAX,
+  TURN_COMPACTION_EVERY_MIN,
+  TURN_COMPACTION_EVERY_STEP,
 } from '@qywork/core'
 import { createSignal, For, Show } from 'solid-js'
 import { composing } from '../../lib/input/composing.ts'
@@ -43,7 +46,7 @@ import { LoadState } from './LoadState.tsx'
 import { MEDIA_KIND_LABEL, ModelLibrary } from './ModelLibrary.tsx'
 import { ProviderTabs } from './ProviderTabs.tsx'
 import { PullDialog } from './PullDialog.tsx'
-import { withProviderPatch } from './provider-edit.ts'
+import { withProviderPatch, withTurnCompaction } from './provider-edit.ts'
 import { formatHeaders, parseHeaders } from './provider-headers.ts'
 import { Field, Row } from './Row.tsx'
 
@@ -84,6 +87,15 @@ const OUTPUT_LABEL: Record<MediaOutput, string> = { image: '图像', video: '视
  * 尚未失焦的值不参与探测。不要让端点接收临时的明文 key：那会新增一条 key 的上行路径，
  * 而本页每个字段失焦即落盘，无需等待。
  */
+/** 按执行轮数压缩的可选轮数：从最小值到最大值，按步长递增。 */
+const TURN_COMPACTION_OPTIONS = Array.from(
+  {
+    length:
+      (TURN_COMPACTION_EVERY_MAX - TURN_COMPACTION_EVERY_MIN) / TURN_COMPACTION_EVERY_STEP + 1,
+  },
+  (_, i) => TURN_COMPACTION_EVERY_MIN + i * TURN_COMPACTION_EVERY_STEP,
+)
+
 export function ModelSettings() {
   ensureConfig()
   suspendUntil(configSettled)
@@ -501,6 +513,35 @@ export function ModelSettings() {
                           }}
                         />
                       </Field>
+
+                      {/*
+                          按执行轮数压缩按接口设置：各接口的缓存命中与计费方式不同，需要提前压缩的只是其中一部分。
+                          选项取自 `@qywork/core` 的范围与步长，与服务端的校验同源。
+                        */}
+                      <Row
+                        label="按执行轮数压缩"
+                        hint="模型每完成一次请求计一轮。经本接口的会话距上次压缩满所选轮数且上下文占用超过 15 万 token 时压缩。"
+                      >
+                        <select
+                          aria-label="按执行轮数压缩"
+                          value={String(p().turnCompactionEvery ?? '')}
+                          onChange={(e) => {
+                            const picked = e.currentTarget.value
+                            void replaceConfig((cur) =>
+                              withTurnCompaction(
+                                cur,
+                                name(),
+                                picked === '' ? null : Number(picked),
+                              ),
+                            )
+                          }}
+                        >
+                          <option value="">不启用</option>
+                          <For each={TURN_COMPACTION_OPTIONS}>
+                            {(turns) => <option value={turns}>{turns} 轮</option>}
+                          </For>
+                        </select>
+                      </Row>
                     </div>
                   </section>
 

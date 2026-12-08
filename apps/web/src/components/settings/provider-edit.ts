@@ -41,6 +41,22 @@ export function withoutCalibration(model: RedactedModel): RedactedModel {
   return Object.keys(kept).length ? { ...rest, transport: kept } : rest
 }
 
+/**
+ * 设置接口的按执行轮数压缩的轮数；`every` 为 null 时删除该字段，接口不再按轮数压缩。接口不存在时返回 null。
+ * 不经 `withProviderPatch`：它只能写入字段，不能删除字段。
+ */
+export function withTurnCompaction(
+  cur: RedactedConfig,
+  name: string,
+  every: number | null,
+): RedactedConfig | null {
+  const prev = cur.providers[name]
+  if (!prev) return null
+  const { turnCompactionEvery: _every, ...rest } = prev
+  const next: RedactedProvider = every === null ? rest : { ...rest, turnCompactionEvery: every }
+  return { ...cur, providers: { ...cur.providers, [name]: next } }
+}
+
 /** 修改接口的字段，并按上述规则修改其型号的检测结论与模型库覆盖。接口不存在时返回 null。 */
 export function withProviderPatch(
   cur: RedactedConfig,

@@ -144,7 +144,7 @@ export async function prepareTurn(
   const compactPercent = compactPercentFor(config, adapter.spec)
   const economicSoftCapTokens = defaultEconomicCapFor(config, adapter.spec)
   // 按执行轮数压缩的轮数同样在此解析一次；已完成的请求数取自账本，轮内由对话循环累加。
-  const compactEveryTurns = turnCompactionEveryFor(config, adapter.spec.provider)
+  const compactEveryTurns = turnCompactionEveryFor(config, ref.provider, adapter.spec.provider)
   const turnsSince = compactEveryTurns === null ? 0 : turnsSinceCompaction(store, conversationId)
   if (!session.extensions) {
     await loadExtensionTools(session, adapter.spec.density)

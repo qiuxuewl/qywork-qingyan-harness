@@ -211,6 +211,31 @@ test('接口请求头：编辑后保存，解析失败时不提交，清空后�
   })
 })
 
+/** 原始失败形状：按执行轮数压缩只有全局开关，只想让一个接口提前压缩时，其余接口的会话一并按轮数压缩。 */
+test('按执行轮数压缩按接口设置：选定轮数只写入该接口，选「不启用」时删除该字段', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const select = () =>
+      host.querySelector<HTMLSelectElement>('select[aria-label="按执行轮数压缩"]')!
+    const pick = async (value: string) => {
+      select().value = value
+      select().dispatchEvent(new Event('change', { bubbles: true }))
+      await idle()
+    }
+    expect(select().value).toBe('')
+    const options = [...select().options].map((o) => o.value)
+    expect(options.slice(0, 3)).toEqual(['', '20', '30'])
+    expect(options.at(-1)).toBe('500')
+
+    await pick('60')
+    expect(stored().providers.first?.turnCompactionEvery).toBe(60)
+    expect(stored().providers.second?.turnCompactionEvery).toBeUndefined()
+    expect(select().value).toBe('60')
+
+    await pick('')
+    expect('turnCompactionEvery' in (stored().providers.first ?? {})).toBe(false)
+  })
+})
+
 test('新增接口前其他窗口占用同名，保留其密钥标记、地址及模型', async () => {
   await settingsFixture(async ({ host, stored, beforeRead, idle }) => {
     const concurrent = {

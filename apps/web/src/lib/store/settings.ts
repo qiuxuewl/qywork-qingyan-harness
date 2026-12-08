@@ -105,6 +105,8 @@ export interface RedactedProvider {
    * 随读接口下发，设置页可编辑；提交空对象表示清除。
    */
   headers?: Record<string, string>
+  /** 按执行轮数压缩的轮数；没有该字段表示本接口不按轮数压缩。范围见 `core` 的 `turn-compaction.ts`。 */
+  turnCompactionEvery?: number
 }
 /**
  * 服务端配置的对外结构。该类型是手工复制的副本，且有意不完整。
@@ -155,12 +157,8 @@ export interface RedactedConfig {
   idleCompaction?: boolean
   /** 闲时自动压缩的触发阈值（token），缺省为 200,000（20 万）。 */
   idleCompactionMinTokens?: number
-  /** 按执行轮数压缩的开关；缺省为关闭。 */
-  turnCompaction?: boolean
   /** 数据的每日备份，缺省为开启。 */
   dataBackup?: boolean
-  /** 按执行轮数压缩的轮数；缺省取 `core` 的 `TURN_COMPACTION_EVERY_DEFAULT`。 */
-  turnCompactionEvery?: number
 }
 export interface ConfigPayload {
   path: string

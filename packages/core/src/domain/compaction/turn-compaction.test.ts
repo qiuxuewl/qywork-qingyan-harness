@@ -1,6 +1,5 @@
 /**
- * 覆盖 `domain/compaction/turn-compaction.ts`：按执行轮数压缩的轮数的默认值、范围步长、
- * 取值解析与配置合法性判定。
+ * 覆盖 `domain/compaction/turn-compaction.ts`：按执行轮数压缩的轮数的默认值、范围步长与配置合法性判定。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -10,15 +9,13 @@ import {
   TURN_COMPACTION_EVERY_MAX,
   TURN_COMPACTION_EVERY_MIN,
   TURN_COMPACTION_EVERY_STEP,
-  turnCompactionEveryOf,
   turnCompactionEveryProblems,
 } from './turn-compaction.ts'
 
 describe('按执行轮数压缩的轮数', () => {
-  test('默认为 100 轮，缺省返回默认值，配置值原样返回', () => {
+  test('设置页开启时填入的轮数是 100，且本身合法', () => {
     expect(TURN_COMPACTION_EVERY_DEFAULT).toBe(100)
-    expect(turnCompactionEveryOf(undefined)).toBe(100)
-    expect(turnCompactionEveryOf(60)).toBe(60)
+    expect(isTurnCompactionEvery(TURN_COMPACTION_EVERY_DEFAULT)).toBe(true)
   })
 
   test('缺省与 20 至 500 之间 10 的倍数合法', () => {

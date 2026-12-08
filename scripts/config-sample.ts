@@ -40,6 +40,7 @@ import {
   type StoredMediaModel,
   type StoredModel,
   type StoredProvider,
+  turnCompactionEveryFor,
 } from '@qywork/runtime'
 
 const ROOT = join(import.meta.dir, '..')
@@ -183,6 +184,7 @@ export function sampleConfig(): QyConfig {
       apiKey: 'sk-sample',
       baseUrl: `https://sample-${p}.invalid/v1`,
       headers: { 'x-sample': String(p) },
+      turnCompactionEvery: TURN_COMPACTION_EVERY_DEFAULT,
       models,
       media,
     }
@@ -216,8 +218,6 @@ export function sampleConfig(): QyConfig {
     compactPercent: { large: 50, medium: 60, small: 70 },
     idleCompaction: false,
     idleCompactionMinTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
-    turnCompaction: false,
-    turnCompactionEvery: TURN_COMPACTION_EVERY_DEFAULT,
     dataBackup: false,
   } satisfies Required<QyConfig>
   return config
@@ -259,8 +259,6 @@ export function meaningOf(cfg: QyConfig) {
     compactPercent: cfg.compactPercent,
     idleCompaction: cfg.idleCompaction,
     idleCompactionMinTokens: cfg.idleCompactionMinTokens,
-    turnCompaction: cfg.turnCompaction,
-    turnCompactionEvery: cfg.turnCompactionEvery,
     dataBackup: cfg.dataBackup,
   }
   const models: Record<string, ReturnType<typeof resolved>> = {}
@@ -273,6 +271,8 @@ export function meaningOf(cfg: QyConfig) {
       active: resolved(resolveModel(cfg)),
       models,
       media: listMediaModels(cfg),
+      // 只列出设置了轮数的接口：没有任何接口设置时不出现该键，早于该字段的样本含义不变。
+      turnCompaction: turnCompactionOf(cfg),
       mediaDefaults: Object.fromEntries(
         MEDIA_OUTPUTS.map((output) => {
           const r = resolveMediaModel(cfg, output)
@@ -282,6 +282,15 @@ export function meaningOf(cfg: QyConfig) {
       settings,
     }),
   ) as Record<string, unknown>
+}
+
+/** 各接口按执行轮数压缩的轮数；没有任何接口设置时为 undefined。 */
+function turnCompactionOf(cfg: QyConfig): Record<string, number> | undefined {
+  const set = Object.keys(cfg.providers).flatMap((name) => {
+    const every = turnCompactionEveryFor(cfg, name)
+    return every === null ? [] : [[name, every] as const]
+  })
+  return set.length ? Object.fromEntries(set) : undefined
 }
 
 /** 以当前代码加载一份配置：写入临时的全局目录后经 `loadConfig` 读取，与启动时执行相同的迁移。 */

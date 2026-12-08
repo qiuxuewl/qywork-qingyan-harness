@@ -11,10 +11,6 @@ import {
   isDefaultPersonalization,
   type PermissionMode,
   type ThemePref,
-  TURN_COMPACTION_EVERY_DEFAULT,
-  TURN_COMPACTION_EVERY_MAX,
-  TURN_COMPACTION_EVERY_MIN,
-  TURN_COMPACTION_EVERY_STEP,
 } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
@@ -140,41 +136,6 @@ function IdleCompactionTokensRow() {
           }}
         />
         <span class="personal-slider-value">{Math.round(value() / 1000)}K</span>
-      </div>
-    </Row>
-  )
-}
-
-/**
- * 按执行轮数压缩的轮数：松开滑块时写入一次配置，拖动过程中只更新右侧的读数。
- * 范围、步长与默认值取自 `@qywork/core`，与服务端的校验同源。
- */
-function TurnCompactionEveryRow() {
-  const [dragging, setDragging] = createSignal<number | null>(null)
-  const saved = () => config()?.turnCompactionEvery ?? TURN_COMPACTION_EVERY_DEFAULT
-  const value = () => dragging() ?? saved()
-  const label = '压缩间隔轮数'
-  return (
-    <Row label={label}>
-      <div class="personal-slider">
-        <input
-          type="range"
-          aria-label={label}
-          min={TURN_COMPACTION_EVERY_MIN}
-          max={TURN_COMPACTION_EVERY_MAX}
-          step={TURN_COMPACTION_EVERY_STEP}
-          value={value()}
-          onInput={(e) => setDragging(Number(e.currentTarget.value))}
-          onChange={(e) => {
-            const next = Number(e.currentTarget.value)
-            // 先写入乐观值再清除拖动值：顺序颠倒时滑块与读数在两次更新之间回到旧值。
-            if (next !== saved()) {
-              void patchConfig({ turnCompactionEvery: next })
-            }
-            setDragging(null)
-          }}
-        />
-        <span class="personal-slider-value">{value()} 轮</span>
       </div>
     </Row>
   )
@@ -435,17 +396,6 @@ export function GeneralSettings() {
               />
             </Row>
             <IdleCompactionTokensRow />
-            <Row
-              label="按执行轮数压缩"
-              hint="模型每完成一次请求计一轮。距上次压缩满所选轮数且上下文占用超过 15 万 token 时压缩（默认关闭）。"
-            >
-              <OnOff
-                label="按执行轮数压缩"
-                on={config()?.turnCompaction === true}
-                onPick={(on) => void patchConfig({ turnCompaction: on })}
-              />
-            </Row>
-            <TurnCompactionEveryRow />
           </div>
         </section>
       </Show>
