@@ -4,6 +4,7 @@
  * - 协议改变时，模型库覆盖中该型号的对应型号（`base`）复制到新协议的键下：覆盖按「型号 × 协议」索引，不复制时
  *   自定义名称的型号失去对应型号，窗口、单价与档位按未收录型号计算。只复制对应型号，其余覆盖字段是该型号在原协议上的规格。
  *   原键不删除：模型库覆盖与接口无关，其他接口可能仍以原协议使用该型号。
+ * - 型号从接口中删除、或接口被删除时，删除这些型号不再被任何接口使用的模型库覆盖（`withoutUnusedOverrides`）。
  * - 协议或地址改变时，删除该型号检测得到的思考参数结论（`transport` 的 effort、effortLevels、thinking）：结论属于检测时的
  *   端点与协议，保留时推理等级在新端点上仍按旧结论隐藏或限制。工具调用的检测记录带检测条件，由界面判定是否过期，不删除。
  */
@@ -31,6 +32,35 @@ export function carryBase(
     next = { ...next, [key]: { ...next?.[key], base } }
   }
   return next
+}
+
+/**
+ * 删除 `ids` 中的型号不再被任何接口使用的模型库覆盖。在型号或接口已从 `cur.providers` 中删除之后调用。
+ *
+ * 只删除目录未收录的型号（不在 `builtin` 中）：模型库中这类型号的一行只来自覆盖，覆盖保留时该行在型号删除后
+ * 仍列在「自定义」中，而模型库没有删除入口。覆盖按「型号 × 协议」索引，仍有接口以该协议使用该型号的键保留。
+ * 目录已收录的型号的覆盖是对目录规格的修正，与接口无关，不删除；云端同步写入的条目（`cloud`）由同步维护，不删除。
+ * `builtin` 为 null 表示模型目录尚未读取，无法判定是否收录，此时不删除任何覆盖。
+ *
+ * 删除后没有任何覆盖时保留空的 `catalog`，不省略该字段：服务端按顶层字段合并，省略时沿用已保存的覆盖。
+ */
+export function withoutUnusedOverrides(
+  cur: RedactedConfig,
+  ids: readonly string[],
+  builtin: ReadonlySet<string> | null,
+): RedactedConfig {
+  if (!cur.catalog || !builtin) return cur
+  const gone = new Set(ids.filter((id) => !builtin.has(id)))
+  const used = new Set(
+    Object.values(cur.providers).flatMap((p) =>
+      Object.entries(p.models).map(([id, m]) => `${id}|${m.kind ?? p.kind}`),
+    ),
+  )
+  const kept = Object.entries(cur.catalog).filter(
+    ([key, entry]) => !gone.has(key.split('|')[0] ?? key) || used.has(key) || entry.cloud,
+  )
+  if (kept.length === Object.keys(cur.catalog).length) return cur
+  return { ...cur, catalog: Object.fromEntries(kept) }
 }
 
 /** 删除型号的思考参数检测结论，保留工具调用的检测记录。 */

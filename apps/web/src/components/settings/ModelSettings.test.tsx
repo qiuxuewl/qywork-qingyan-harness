@@ -179,6 +179,32 @@ test('删除默认模型所在的接口或默认模型本身，默认值删除�
   })
 })
 
+/** 原始失败形状：从接口中删除自行添加的型号后，模型库的「自定义」中仍列出它，而模型库没有删除入口。 */
+test('删除型号或接口时，一并删除这些型号不再被使用的模型库覆盖', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const key = 'chat|openai_chat_completions'
+    stored().catalog = { [key]: { contextWindow: 1 }, 'video|openai_videos': { contextWindow: 2 } }
+
+    // 另一个接口仍以同一协议使用该型号：覆盖保留。
+    host.querySelector<HTMLButtonElement>('[aria-label="删除模型 chat"]')!.click()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!.click()
+    await idle()
+    expect(Object.keys(stored().providers.first!.models)).toEqual([])
+    expect(Object.keys(stored().catalog ?? {})).toContain(key)
+
+    // 最后一个使用它的接口被删除：覆盖随之删除，其余覆盖不受影响。
+    ;[...host.querySelectorAll<HTMLButtonElement>('.tab-chip')]
+      .find((button) => button.textContent === 'second')!
+      .click()
+    await idle()
+    host.querySelector<HTMLButtonElement>('[aria-label="删除接口 second"]')!.click()
+    document.querySelector<HTMLButtonElement>('.confirm-dialog .btn-primary')!.click()
+    await idle()
+    expect(Object.keys(stored().providers)).toEqual(['first'])
+    expect(Object.keys(stored().catalog ?? {})).toEqual(['video|openai_videos'])
+  })
+})
+
 test('重名和空名称恢复原名并显示错误，不留下看似已经保存的输入值', async () => {
   await settingsFixture(async ({ host, stored, idle }) => {
     for (const value of ['second', '   ']) {

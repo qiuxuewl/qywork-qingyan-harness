@@ -47,7 +47,7 @@ import { LoadState } from './LoadState.tsx'
 import { MEDIA_KIND_LABEL, ModelLibrary } from './ModelLibrary.tsx'
 import { ProviderTabs } from './ProviderTabs.tsx'
 import { PullDialog } from './PullDialog.tsx'
-import { withProviderPatch, withTurnCompaction } from './provider-edit.ts'
+import { withoutUnusedOverrides, withProviderPatch, withTurnCompaction } from './provider-edit.ts'
 import { formatHeaders, parseHeaders } from './provider-headers.ts'
 import { Field, Row } from './Row.tsx'
 
@@ -159,6 +159,14 @@ export function ModelSettings() {
     })
   }
 
+  /** 模型目录已收录的型号；目录尚未读取时为 null。 */
+  const builtinIds = () => {
+    const library = modelCatalog()?.library
+    return library
+      ? new Set(library.flatMap((v) => v.models.flatMap((m) => (m.builtin ? [m.id] : []))))
+      : null
+  }
+
   // 删除不可恢复：明文 key 不回传前端，界面无法取回它。
   // 设置即时生效，误点会立即落盘，因此必须保留确认框。
   const [doomed, setDoomed] = createSignal<string | null>(null)
@@ -172,7 +180,10 @@ export function ModelSettings() {
       // 删除的是当前默认接口时同时删除 active，否则服务端以「active 指向不存在的接口」拒绝保存。
       // 不要改用其他模型：默认模型由用户选定，替换为接口表中的第一个模型会静默改变新会话使用的模型与计费。
       if (cur.active?.provider === name) delete next.active
-      return withMediaDefaults(next, (ref) => ref.provider === name)
+      return withMediaDefaults(
+        withoutUnusedOverrides(next, Object.keys(cur.providers[name]?.models ?? {}), builtinIds()),
+        (ref) => ref.provider === name,
+      )
     })
   }
 
@@ -305,7 +316,7 @@ export function ModelSettings() {
       }
       // 删除的是默认模型时同时删除 active，不改用其他模型，理由同删除接口。
       if (cur.active?.provider === provider && cur.active.model === id) delete next.active
-      return next
+      return withoutUnusedOverrides(next, [id], builtinIds())
     })
   }
 
