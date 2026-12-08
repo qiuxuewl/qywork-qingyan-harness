@@ -128,8 +128,30 @@ function adoptConfig(target: QyConfig, next: QyConfig): void {
   Object.assign(target, next)
 }
 
+/**
+ * 取回一个接口已保存的 API Key，供设置页的「显示」按钮使用。
+ *
+ * 读接口（`GET /api/config`）仍只返回 `hasApiKey`：明文只在用户点击「显示」时按接口名取回一个，不随配置下发，
+ * 不进入界面的配置状态。经远程访问到达的请求不提供本路径（`server.ts` 的远程监听器对它返回 404）：
+ * 手机端经云端隧道访问，明文不应离开本机。
+ */
+export const PROVIDER_KEY_PATH = '/api/config/provider-key'
+
 export const handleConfigApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
+
+  if (p === PROVIDER_KEY_PATH && req.method === 'POST') {
+    const body = (await req.json().catch(() => null)) as { provider?: unknown } | null
+    const name = typeof body?.provider === 'string' ? body.provider : ''
+    if (!name) return json({ error: 'bad request', message: '缺少 provider' }, 400)
+    return withFileLocks([configPath()], async () => {
+      // 与读接口相同，从磁盘读取：返回的是当前保存的 key，不是进程启动时的。
+      adoptConfig(d.config, await loadConfig())
+      const apiKey = d.config.providers[name]?.apiKey
+      if (!apiKey) return json({ error: 'not found', message: '该接口没有保存 API Key' }, 404)
+      return json({ apiKey })
+    })
+  }
 
   if (p === '/api/config' && req.method === 'GET') {
     return withFileLocks([configPath()], async () => {

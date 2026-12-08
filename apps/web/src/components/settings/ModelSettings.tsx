@@ -30,6 +30,7 @@ import {
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { createConfirm } from '../confirm-target.tsx'
 import { IconPlus, IconTrash } from '../Icons.tsx'
+import { ApiKeyField } from './ApiKeyField.tsx'
 import { ConfigStatus } from './ConfigStatus.tsx'
 import {
   config,
@@ -470,22 +471,11 @@ export function ModelSettings() {
                         />
                       </Field>
 
-                      <Field label="API Key">
-                        <input
-                          type="password"
-                          placeholder={p().hasApiKey ? '已设置（留空则保持不变）' : '未设置'}
-                          onBlur={(e) => {
-                            // 留空表示保持原值，因此不发送空串：空串会被视为清除 key。
-                            if (e.currentTarget.value) {
-                              patchProvider(name(), {
-                                apiKey: e.currentTarget.value,
-                                hasApiKey: true,
-                              })
-                              e.currentTarget.value = ''
-                            }
-                          }}
-                        />
-                      </Field>
+                      <ApiKeyField
+                        provider={name()}
+                        hasApiKey={p().hasApiKey}
+                        onSave={(apiKey) => patchProvider(name(), { apiKey, hasApiKey: true })}
+                      />
 
                       {/*
                           请求头是接口层的配置，与 key、地址同处一节。

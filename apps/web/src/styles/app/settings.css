@@ -541,6 +541,21 @@
 .setting-row.stack textarea {
   width: 100%;
 }
+
+/* API Key 一行：输入框占满余下的宽度，「显示」「复制」「隐藏」按钮排在右侧，不换行。 */
+.key-field {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.setting-row.stack .key-field input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.key-field .btn-ghost {
+  flex: none;
+}
 .field input:focus,
 .field textarea:focus,
 .setting-row input:focus,

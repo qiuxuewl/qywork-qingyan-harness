@@ -58,7 +58,7 @@ import {
 } from '@qywork/store'
 import type { ServerWebSocket } from 'bun'
 import { uiMediaPort } from './api/canvas.ts'
-import { watchConfig } from './api/config.ts'
+import { PROVIDER_KEY_PATH, watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
 import { publishPanelTabs } from './api/panel.ts'
 import { serveArt } from './art.ts'
@@ -580,7 +580,7 @@ export function serve(opts: ServeOptions) {
    * 与主监听器分开的原因：
    * - 关闭远程访问时 `stop(true)` 断开全部手机连接，主监听器上的桌面端连接不受影响；
    * - 经隧道到达的请求在本机看来都来自回环地址，而 `/internal/*` 与原生宿主路径只凭回环地址与宿主凭据判定，
-   *   因此这里对它们一律返回 404。
+   *   因此这里对它们一律返回 404；取回已保存的 API Key 的路径同样返回 404。
    *
    * 两个监听器共用同一份 handler，因此共用同一个 bus / runs / store。handler 在下方定义，这里经后赋值的引用使用它。
    */
@@ -595,7 +595,9 @@ export function serve(opts: ServeOptions) {
           if (
             pathname.startsWith('/internal/') ||
             pathname === NATIVE_BROWSER_PATH ||
-            pathname === NATIVE_DESKTOP_PATH
+            pathname === NATIVE_DESKTOP_PATH ||
+            // 已保存的 API Key 的明文只提供给本机的界面。
+            pathname === PROVIDER_KEY_PATH
           ) {
             return new Response('not found', { status: 404 })
           }

@@ -46,6 +46,11 @@ async function settingsFixture(
     if (path === '/api/models')
       return { providers: [], library: [], media: [], mediaLibrary: [] } as T
     if (path === '/api/cloud/state') return structuredClone(cloud) as T
+    // 取回已保存的 key：按接口名给出一个可辨认的值。
+    if (path === '/api/config/provider-key') {
+      const { provider: asked } = JSON.parse(String(init?.body)) as { provider: string }
+      return { apiKey: `sk-saved-${asked}` } as T
+    }
     if (init?.method === 'PUT') {
       stored = JSON.parse(String(init.body)).config
       return { ok: true } as T
@@ -208,6 +213,63 @@ test('接口请求头：编辑后保存，解析失败时不提交，清空后�
     area().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
     await idle()
     expect(stored().providers.first?.headers).toEqual({})
+  })
+})
+
+/** 原始失败形状：API Key 保存后输入框只显示「已设置」，无法再看到或复制已保存的值。 */
+test('已保存的 API Key：点击「显示」取回并可复制，未改动时失焦不保存，隐藏或切换接口后清除', async () => {
+  await settingsFixture(async ({ host, stored, idle }) => {
+    const input = () => host.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
+    const button = (label: string) =>
+      [...host.querySelectorAll<HTMLButtonElement>('.key-field button')].find(
+        (b) => b.textContent?.trim() === label,
+      )
+    const settle = () => new Promise((r) => setTimeout(r, 0))
+    let clipboard = ''
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text: string) => {
+          clipboard = text
+        },
+      },
+      configurable: true,
+    })
+
+    expect([input().type, input().value]).toEqual(['password', ''])
+    expect(button('复制')).toBeUndefined()
+    button('显示')!.click()
+    await settle()
+    expect([input().type, input().value]).toEqual(['text', 'sk-saved-first'])
+
+    button('复制')!.click()
+    await settle()
+    expect(clipboard).toBe('sk-saved-first')
+    expect(button('已复制')).toBeDefined()
+
+    // 显示出的原值未改动时失焦不保存：否则每次查看都重写一次配置。
+    input().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.first?.apiKey).toBeUndefined()
+    expect(input().value).toBe('sk-saved-first')
+
+    button('隐藏')!.click()
+    expect([input().type, input().value]).toEqual(['password', ''])
+
+    // 显示之后切换到另一个接口：不保留上一个接口的明文。
+    button('显示')!.click()
+    await settle()
+    ;[...host.querySelectorAll<HTMLButtonElement>('.tab-chip')]
+      .find((b) => b.textContent === 'second')!
+      .click()
+    await idle()
+    expect([input().type, input().value]).toEqual(['password', ''])
+
+    // 输入新值后失焦即保存，输入框清空。
+    input().value = 'sk-new'
+    input().dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await idle()
+    expect(stored().providers.second?.apiKey).toBe('sk-new')
+    expect(input().value).toBe('')
   })
 })
 

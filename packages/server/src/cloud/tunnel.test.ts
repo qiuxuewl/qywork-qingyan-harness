@@ -680,6 +680,11 @@ describe('远程访问经 serve() 装配', () => {
       ['authorization', `Bearer ${token}`],
     ])
     expect(authed.status).toBe(200)
+    // 已保存的 API Key 的明文不经远程访问提供：令牌有效时同样是 404。
+    const key = await cloud.request('POST', '/api/config/provider-key', [
+      ['authorization', `Bearer ${token}`],
+    ])
+    expect(key.status).toBe(404)
 
     // JSON 响应在本机压缩并带 etag；再次请求携带 if-none-match 时应答 304，正文不经隧道。
     const header = (r: { headers: [string, string][] }, name: string) =>

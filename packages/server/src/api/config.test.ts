@@ -20,6 +20,7 @@ import { createConversation, getConversation, Store, upsertWorkspace } from '@qy
 import {
   handleConfigApi,
   mergeConfig,
+  PROVIDER_KEY_PATH,
   type RedactedConfig,
   redactConfig,
   watchConfig,
@@ -291,6 +292,51 @@ describe('回填', () => {
     let c = cfg()
     for (let i = 0; i < 5; i++) c = mergeConfig(c, redactConfig(c))
     expect(c.providers.main?.apiKey).toBe('sk-real-secret-value')
+  })
+})
+
+/** 原始失败形状：API Key 保存后任何接口都不再给出明文，设置页无法显示已保存的值供复制。 */
+describe('取回已保存的 API Key', () => {
+  const ask = async (d: ApiDeps, body: unknown) => {
+    const url = new URL(`http://127.0.0.1${PROVIDER_KEY_PATH}`)
+    const res = await handleConfigApi(
+      url,
+      new Request(url.href, { method: 'POST', body: JSON.stringify(body) }),
+      d as never,
+    )
+    return { status: res!.status, body: (await res!.json()) as { apiKey?: string } }
+  }
+
+  test('按接口名返回磁盘上保存的 key；没有 key、接口不存在或缺少接口名时不返回', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'qy-cfg-key-'))
+    const prev = process.env.QYWORK_HOME
+    process.env.QYWORK_HOME = home
+    try {
+      // 磁盘上的 key 与进程内的不同：返回值取自磁盘。
+      await writeFile(
+        join(home, 'config.json'),
+        JSON.stringify({
+          providers: {
+            main: { kind: 'anthropic_messages', apiKey: 'sk-saved-on-disk', models: {} },
+            local: { kind: 'openai_chat_completions', models: {} },
+          },
+        }),
+        'utf8',
+      )
+      const d = { config: cfg() } as unknown as ApiDeps
+      expect(await ask(d, { provider: 'main' })).toEqual({
+        status: 200,
+        body: { apiKey: 'sk-saved-on-disk' },
+      })
+      expect((await ask(d, { provider: 'local' })).status).toBe(404)
+      expect((await ask(d, { provider: 'missing' })).status).toBe(404)
+      expect((await ask(d, {})).status).toBe(400)
+      // 读接口仍然不给出明文。
+      expect(JSON.stringify(redactConfig(d.config))).not.toContain('sk-saved-on-disk')
+    } finally {
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+    }
   })
 })
 
