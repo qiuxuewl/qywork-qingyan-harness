@@ -472,6 +472,7 @@ test('准备阶段收到停止：不回复「本轮已结束」，本轮以用�
       'busy=true',
       'conversation.updated',
       'run.started',
+      'todos',
       'run.finished',
       'busy=false',
     ])

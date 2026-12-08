@@ -256,6 +256,7 @@ test('准备阶段信号中止：用户消息落库，本轮以用户中断结�
     expect(events.map((e) => e.type)).toEqual([
       'conversation.updated',
       'run.started',
+      'todos',
       'run.finished',
     ])
     expect(events.at(-1)).toMatchObject({ status: 'interrupted', stopReason: 'user_interrupt' })
@@ -1653,6 +1654,60 @@ describe('会话标题', () => {
     const snapshot = listRunContextSnapshots(store, conv.id).at(-1)?.segments ?? []
     expect(snapshot.some((segment) => segment.content.includes('## 当前待办清单'))).toBe(false)
     expect(snapshot.map((segment) => segment.content).join('\n')).not.toContain('旧任务')
+    store.close()
+  })
+
+  /**
+   * 原始失败形状：清单停在「已完成 11 / 13」，用户以新消息改变方向，模型在该轮没有重新提交清单；
+   * 轮次开始时没有发出清单，界面保留上一份，其进度此后每一轮都显示。
+   */
+  test('本轮适用的待办清单随轮次开始发出：用户的新消息发出空表，工作流回执沿用会话清单', async () => {
+    const { s, store } = await session()
+    const ws = listWorkspaces(store)[0]!
+    const conv = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'deepseek-v4-flash',
+    })
+    const old = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'deepseek-v4-flash',
+      clientRequestId: 'old-unfinished-todos',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    const todos = [
+      { content: '已完成的一项', status: 'completed' },
+      { content: '未完成的一项', status: 'pending' },
+    ]
+    appendStep(store, {
+      runId: old.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      status: 'success',
+      payload: { kind: 'tool_result', args: { todos } } as never,
+    })
+    /** 读取到轮次开始时发出的清单为止，不发起模型请求。 */
+    const opening = async (prompt: string, options?: AskOptions) => {
+      const seen: AgentEvent[] = []
+      for await (const ev of s.ask(prompt, conv.id, options)) {
+        seen.push(ev)
+        if (ev.type === 'todos') break
+      }
+      return seen.slice(-2)
+    }
+
+    const redirected = await opening('换一个方向')
+    expect(redirected.map((ev) => ev.type)).toEqual(['run.started', 'todos'])
+    expect(redirected[1]).toMatchObject({ todos: [] })
+
+    const receipt = await opening('工作流已结束', { origin: 'workflow' })
+    expect(receipt.map((ev) => ev.type)).toEqual(['run.started', 'todos'])
+    expect(receipt[1]).toMatchObject({ todos })
     store.close()
   })
 

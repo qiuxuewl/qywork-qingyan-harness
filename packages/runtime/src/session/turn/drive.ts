@@ -3,7 +3,7 @@
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
 import { estimateText, modelContextPolicy } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
-import { getConversation } from '@qywork/store'
+import { getConversation, latestTodos } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, resolveModel } from '../../config.ts'
@@ -91,6 +91,13 @@ export async function* driveLoop(
       ...(options?.origin ? { origin: options.origin } : {}),
     },
   }
+
+  /*
+   * 本轮适用的待办清单随轮次开始发出，界面整表替换。用户的新消息发起的一轮在重新提交之前没有适用的清单，发出空表：
+   * 不发出时界面保留上一份清单，用户已改变方向而模型没有重新提交时，其中未完成的条目此后每一轮都显示为进行中。
+   * 子 agent 与工作流回执发起的一轮沿用会话清单（`latestTodos` 按 runId 判定），发出的是同一份。
+   */
+  yield { type: 'todos', runId: run.id, todos: latestTodos(store, conversationId, run.id) ?? [] }
 
   // 压缩端口绑定到本会话与本 run 的高水位：压缩范围不得超过 run 创建时固定的水位，
   // 否则会将排队期间新到达的消息一并压缩，而本轮尚未读取这些消息。

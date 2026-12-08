@@ -54,3 +54,18 @@ export function latestTodos(
     return null
   }
 }
+
+/**
+ * 界面显示的待办清单：会话最近一轮适用的清单（`latestTodos` 传入该轮的 runId）；会话没有任何轮次时为 `null`。
+ *
+ * 与一轮收尾时读取的是同一份。不要改为不带 runId 的会话清单：用户以新消息改变方向、模型在该轮没有重新提交清单时，
+ * 收尾已不按上一份清单要求继续，界面仍显示它，其中未完成的条目此后每一轮都显示为进行中。
+ */
+export function shownTodos(store: Store, conversationId: ConversationId): TodoItem[] | null {
+  const run = store.db
+    .query<{ id: string }, [string]>(
+      'SELECT id FROM runs WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1',
+    )
+    .get(conversationId)
+  return run ? latestTodos(store, conversationId, run.id as RunId) : null
+}

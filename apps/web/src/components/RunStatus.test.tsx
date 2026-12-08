@@ -120,6 +120,16 @@ const startedFrame = (runId: string) =>
     },
   }) as never
 
+const todosFrame = (runId: string, todos: readonly unknown[]) =>
+  ({ seq: 2, at: 0, conversationId: CV, event: { type: 'todos', runId, todos } }) as never
+
+/** 模型在本轮重新提交的清单：用户的新消息发起的一轮在此之前没有进度可显示。 */
+const resubmitted = (runId: string) =>
+  todosFrame(runId, [
+    { id: 't1', content: '一', status: 'completed' },
+    { id: 't2', content: '二', status: 'pending' },
+  ])
+
 const finishedFrame = (runId: string) =>
   ({
     seq: 2,
@@ -142,6 +152,7 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     const store = await afterPreviousRun()
     store.sendMessage('接着干')
     store.applyEvent(startedFrame('run_now'))
+    store.applyEvent(resubmitted('run_now'))
     const { host, dispose } = await mount()
     try {
       store.applyEvent(targetFrame({ app: 'QQ.exe', foreground: false, conversationId: OTHER }))
@@ -190,21 +201,47 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     }
   })
 
-  test('按下回车即显示，上一轮的文件读数不计入本轮，run.started 到达时内容不变', async () => {
+  /**
+   * 原始失败形状：清单停在「已完成 11 / 13」，用户以新消息改变方向、模型没有重新提交清单，
+   * 状态条在此后每一轮都显示这份清单的进度。
+   */
+  test('用户的新消息发起的一轮不显示上一份清单的进度与上一轮的文件读数，模型提交清单后显示', async () => {
     const store = await afterPreviousRun()
     const { host, dispose } = await mount()
     expect(host.textContent).toBe('')
 
-    store.sendMessage('接着干')
+    // 按下回车即清空，不等服务端的事件：否则状态条先显示上一份清单的进度再消失。
+    store.sendMessage('换一个方向')
     expect(store.isRunning()).toBe(true)
+    expect(store.state.todos).toEqual([])
+    expect(host.textContent).toBe('')
+
+    store.applyEvent(startedFrame('run_now'))
+    store.applyEvent(todosFrame('run_now', []))
+    expect(host.textContent).toBe('')
+
+    store.applyEvent(
+      todosFrame('run_now', [{ id: 'n1', content: '新方向的一步', status: 'in_progress' }]),
+    )
+    expect(host.textContent).toContain('已完成 0 / 1')
+    expect(host.textContent).not.toContain('个文件')
+
+    dispose()
+  })
+
+  test('回执发起的一轮显示服务端随轮次开始发出的清单，run.started 本身不改动清单', async () => {
+    const store = await afterPreviousRun()
+    const { host, dispose } = await mount()
+
+    store.setState('busyConversations', [CV])
+    store.applyEvent(startedFrame('run_receipt'))
     const chip = host.querySelector('.run-status')
     expect(host.textContent).toContain('已完成 1 / 2')
     expect(host.textContent).not.toContain('个文件')
 
-    const before = host.textContent
-    store.applyEvent(startedFrame('run_now'))
+    store.applyEvent(todosFrame('run_receipt', store.state.todos))
     expect(host.querySelector('.run-status')).toBe(chip)
-    expect(host.textContent).toBe(before)
+    expect(host.textContent).toContain('已完成 1 / 2')
 
     dispose()
   })
@@ -304,6 +341,7 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     try {
       store.sendMessage('接着干')
       store.applyEvent(startedFrame('run_now'))
+      store.applyEvent(resubmitted('run_now'))
       store.applyEvent({
         seq: 3,
         at: 0,
@@ -334,6 +372,7 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     const { host, dispose } = await mount()
     store.sendMessage('接着干')
     store.applyEvent(startedFrame('run_now'))
+    store.applyEvent(resubmitted('run_now'))
     expect(host.textContent).not.toBe('')
 
     store.applyEvent(finishedFrame('run_now'))

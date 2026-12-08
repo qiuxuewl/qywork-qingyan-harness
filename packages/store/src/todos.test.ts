@@ -13,7 +13,7 @@ import { appendMessage } from './repos/messages.ts'
 import { createRun } from './repos/runs.ts'
 import { appendStep } from './repos/steps.ts'
 import { upsertWorkspace } from './repos/workspaces.ts'
-import { latestTodos } from './todos.ts'
+import { latestTodos, shownTodos } from './todos.ts'
 
 function fresh() {
   const store = new Store({ path: ':memory:' })
@@ -165,6 +165,51 @@ describe('待办读取', () => {
         expect(latestTodos(store, conversationId, run.id)).toBeNull()
       }
     }
+    store.close()
+  })
+
+  /** 原始失败形状：用户以新消息改变方向、模型在该轮没有重新提交清单，界面此后每一轮都显示上一份清单的「已完成 11 / 13」。 */
+  test('界面显示的清单取最近一轮适用的一份：用户的新消息发起的一轮在重新提交之前没有清单', () => {
+    const { store, ws, conversationId } = fresh()
+    const contents = () => shownTodos(store, conversationId)?.map((t) => t.content) ?? null
+    const runFor = (key: string, origin?: 'workflow') => {
+      const message = appendMessage(store, {
+        conversationId,
+        role: 'user',
+        content: key,
+        ...(origin ? { origin } : {}),
+      })
+      return createRun(store, {
+        conversationId,
+        workspaceId: ws.id,
+        provider: 'p',
+        model: 'm',
+        clientRequestId: key,
+        userMessageId: message.id,
+        messageIdUpperBound: message.id,
+        contextSnapshot: [],
+      })
+    }
+    expect(contents()).toBeNull()
+
+    const first = runFor('first')
+    submitItems(store, first.id, 1, [
+      { content: '已完成的一项', status: 'completed' },
+      { content: '未完成的一项', status: 'pending' },
+    ])
+    expect(contents()).toEqual(['已完成的一项', '未完成的一项'])
+
+    // 用户改变方向：该轮没有提交清单时不显示上一份；会话清单仍可读取，提示词据此提示是否接续。
+    const second = runFor('second')
+    expect(contents()).toBeNull()
+    expect(latestTodos(store, conversationId)).toHaveLength(2)
+
+    submit(store, second.id, 1, ['新方向的一步'])
+    expect(contents()).toEqual(['新方向的一步'])
+
+    // 工作流回执发起的一轮接续父任务，沿用会话清单。
+    runFor('receipt', 'workflow')
+    expect(contents()).toEqual(['新方向的一步'])
     store.close()
   })
 

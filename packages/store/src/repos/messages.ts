@@ -16,7 +16,7 @@ import {
 } from '@qywork/core'
 import { readJson, type Store, writeJson } from '../db.ts'
 import type { MessageRow, RunRow, StepRow } from '../rows.ts'
-import { latestTodos } from '../todos.ts'
+import { shownTodos } from '../todos.ts'
 import { rowToRun } from './runs.ts'
 import { rowToStep } from './steps.ts'
 
@@ -274,8 +274,8 @@ export function listConversationHistoryPage(
     runs,
     steps,
     earlierTurns,
-    // 与 tools/runtime 读取待办使用同一账本投影；不属于分页结果。
-    todos: latestTodos(store, conversationId) ?? [],
+    // 与 tools/runtime 读取待办使用同一账本投影；不属于分页结果。取最近一轮适用的清单，与轮次开始时发出的 `todos` 事件相同。
+    todos: shownTodos(store, conversationId) ?? [],
     workflowStarts,
     nextCursor: hasMore ? (oldest as MessageId) : null,
   }

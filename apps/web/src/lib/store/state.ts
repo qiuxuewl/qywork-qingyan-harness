@@ -56,6 +56,9 @@ export const LOCAL_ID_PREFIX = 'local_'
  * 计时取本机时钟，`run.started` 到达后保留该值。不要等到 `run.started` 才写入：服务端发出它之前还有准备步骤，
  * 耗时栏与整轮状态条都以开始时刻为显示条件，会在这段时间之后才出现，使下方布局移位。
  * 文件读数随之清空，与 `run.started` 相同：状态条此时即显示，不清空时显示的是上一轮的读数。
+ * 用户本人的消息发起当前会话的一轮时，待办清单一并清空：这一轮在模型重新提交之前没有适用的清单
+ *（服务端随 `run.started` 发出的即为空表，见 `latestTodos`），等到该事件到达才清空时，状态条先显示上一份清单的进度再消失。
+ * 回执发起的一轮不在此处清空，由服务端发出的清单决定。
  */
 export function beginRoundDraft(s: AppState, conversationId: string, message: FollowUp): void {
   const v = s.views[conversationId]
@@ -72,6 +75,7 @@ export function beginRoundDraft(s: AppState, conversationId: string, message: Fo
   )
   if (v) v.runStartedAt = Date.now()
   s.fileChanges = []
+  if (!message.origin && conversationId === s.activeConversation) s.todos = []
 }
 
 export interface TranscriptItem {

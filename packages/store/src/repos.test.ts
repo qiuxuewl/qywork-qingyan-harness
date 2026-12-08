@@ -614,7 +614,8 @@ describe('会话历史分页', () => {
         contextSnapshot: [],
       })
       appendStep(store, { runId: run.id, seq: 1, kind: 'text', content: `回答 ${i}` })
-      if (i === 1) {
+      // 清单由最近一轮提交：界面显示最近一轮适用的清单，更早的轮次提交的清单在用户的新消息之后不再显示。
+      if (i === 5) {
         appendStep(store, {
           runId: run.id,
           seq: 2,
@@ -633,7 +634,7 @@ describe('会话历史分页', () => {
     const newest = listConversationHistoryPage(store, conv.id, { limit: 2 })
     expect(newest.messages.map((m) => m.content)).toEqual(['用户 4', '用户 5'])
     expect(newest.runs).toHaveLength(2)
-    expect(newest.steps.map((s) => s.content)).toEqual(['回答 4', '回答 5'])
+    expect(newest.steps.map((s) => s.content)).toEqual(['回答 4', '回答 5', null])
     expect(newest.todos.map((t) => t.content)).toEqual(['跨页待办'])
     expect(newest.nextCursor).toBe(users[3]!)
 
@@ -644,6 +645,8 @@ describe('会话历史分页', () => {
     expect(older.messages.map((m) => m.content)).toEqual(['用户 2', '用户 3'])
     expect(older.runs).toHaveLength(2)
     expect(older.steps.map((s) => s.content)).toEqual(['回答 2', '回答 3'])
+    // 清单不属于分页结果：提交它的轮次不在本页中，仍随页返回。
+    expect(older.todos.map((t) => t.content)).toEqual(['跨页待办'])
     expect(older.nextCursor).toBe(users[1]!)
 
     const oldest = listConversationHistoryPage(store, conv.id, {
@@ -651,7 +654,7 @@ describe('会话历史分页', () => {
       before: older.nextCursor,
     })
     expect(oldest.messages.map((m) => m.content)).toEqual(['用户 1'])
-    expect(oldest.steps.map((s) => s.content)).toEqual(['回答 1', null])
+    expect(oldest.steps.map((s) => s.content)).toEqual(['回答 1'])
     expect(oldest.nextCursor).toBeNull()
     store.close()
   })

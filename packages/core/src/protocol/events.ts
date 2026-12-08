@@ -585,6 +585,11 @@ export interface ContextEvent {
   omitted: ContextOmitted
 }
 
+/**
+ * 待办清单的整表快照，界面整体替换。两个生产者：模型成功提交 `write_todos` 时（`runtime/session/tool-context.ts`），
+ * 以及每轮开始时紧随 `run.started` 发出本轮适用的清单（`runtime/session/turn/drive.ts`）。
+ * 后者在用户的新消息发起的一轮中为空表：该轮在模型重新提交之前不沿用上一份清单，判定见 store 的 `latestTodos`。
+ */
 export interface TodosEvent {
   type: 'todos'
   runId: RunId
